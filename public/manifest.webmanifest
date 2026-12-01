@@ -1,6 +1,6 @@
 {
   "name": "A.R.G.U.S. — Asset Readiness & Gear Utility System",
-  "short_name": "A.R.G.U.S.",
+  "short_name": "ARGUS",
   "description": "Bethel NJROTC supply readiness and inventory system",
   "start_url": "./",
   "scope": "./",
@@ -8,6 +8,7 @@
   "background_color": "#f6f3ea",
   "theme_color": "#0b1734",
   "icons": [
-    { "src": "./argus-mark.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+    { "src": "./icons/argus-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/argus-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
   ]
 }

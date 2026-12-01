@@ -1,6 +1,6 @@
 const CACHE_PREFIX = 'argus-shell-'
-const CACHE = `${CACHE_PREFIX}v2`
-const SHELL = ['./', './manifest.webmanifest', './argus-mark.svg']
+const CACHE = `${CACHE_PREFIX}v3`
+const SHELL = ['./', './manifest.webmanifest', './argus-mark.svg', './icons/argus-180.png', './icons/argus-192.png', './icons/argus-512.png']
 
 self.addEventListener('install', event => {
   // Do not skipWaiting: an active workflow must never be reloaded underneath a user.

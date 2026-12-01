@@ -1,0 +1,20 @@
+.phone-install {
+  min-height: 100vh;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+  background: #0b1734;
+  color: #f6f3ea;
+}
+.phone-install article { width: 100%; max-width: 28rem; }
+.phone-install img { display: block; border: 1px solid #857247; border-radius: 18px; }
+.phone-install h1 { margin: 18px 0 4px; font: 2.25rem Marcellus, Georgia, serif; }
+.phone-install p, .phone-install li { margin: 0; line-height: 1.55; }
+.phone-install section { margin: 22px 0; border-top: 1px solid #38425a; padding-top: 16px; }
+.phone-install h2 { margin: 0 0 8px; color: #e6bd71; font-size: 1.05rem; }
+.phone-install ol { padding-left: 1.4rem; margin: 0; }
+.phone-install li + li { margin-top: 6px; }
+.phone-install .install-browser-tip { color: #c4cada; font-size: 0.9rem; }
+.phone-install button, .phone-install a { margin-top: 16px; min-height: 44px; }
+.phone-install a { display: inline-flex; align-items: center; color: #e6bd71; text-underline-offset: 3px; }
