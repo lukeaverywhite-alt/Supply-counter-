@@ -18,23 +18,26 @@ self.addEventListener('message', event => {
   if (event.data?.type === 'ARGUS_ACTIVATE_UPDATE') self.skipWaiting()
 })
 
+// Clone while the body is still available. A slow or full cache must not interrupt an online launch.
+function cacheResponse(event, key, response) {
+  if (response.ok) {
+    const copy = response.clone()
+    event.waitUntil(caches.open(CACHE).then(cache => cache.put(key, copy)).catch(() => undefined))
+  }
+  return response
+}
+
 self.addEventListener('fetch', event => {
   const request = event.request
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).then(response => {
-      if (response.ok) caches.open(CACHE).then(cache => cache.put('./', response.clone()))
-      return response
-    }).catch(() => caches.match('./')))
+    event.respondWith(fetch(request).then(response => cacheResponse(event, './', response)).catch(() => caches.match('./')))
     return
   }
-  // Assets use cache-first with background refresh. Failed scripts/styles never
+  // Assets use cache-first. Failed scripts/styles never
   // receive the HTML application shell, which would cause misleading MIME errors.
   if (['script', 'style', 'image', 'font', 'manifest'].includes(request.destination)) event.respondWith(
-    caches.match(request).then(cached => cached || fetch(request).then(response => {
-      if (response.ok) caches.open(CACHE).then(cache => cache.put(request, response.clone()))
-      return response
-    })),
+    caches.match(request).then(cached => cached || fetch(request).then(response => cacheResponse(event, request, response))),
   )
 })
 

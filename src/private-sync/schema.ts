@@ -47,7 +47,7 @@ function credentials(value: unknown, what: string): AuthorityCredential[] {
   if (!Array.isArray(value)) return fail(what, 'issuerCredentials')
   return value.map(entry => {
     const credential = object(entry, `${what} issuer credential`), label = `${what} issuer credential`
-    if (credential.credentialVersion !== 1) fail(label, 'credentialVersion')
+    if (credential.credentialVersion !== 1 && credential.credentialVersion !== 2) fail(label, 'credentialVersion')
     if (!Array.isArray(credential.permissions) || credential.permissions.some(permission => typeof permission !== 'string')) fail(label, 'permissions')
     if (credential.expiresAt !== undefined) timestamp(credential, 'expiresAt', label)
     for (const field of ['credentialId', 'subjectPublicIdentity', 'issuedBy', 'signature']) text(credential, field, label)

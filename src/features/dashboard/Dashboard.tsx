@@ -20,6 +20,7 @@ import {
   Users,
   Wifi,
 } from 'lucide-react'
+import type { ArgusPermission } from '../../distributed/types'
 import { Drawer } from '../../components/Drawer'
 import type { ArgusAppProjection } from '../../distributed/appIntegration'
 import { amiProminence, amiReadiness, nextAmiEvent } from '../../stage3/amiReadiness'
@@ -75,6 +76,7 @@ export type DashboardProps = {
   sync: { label: string } & SyncSnapshot
   unitName: string
   navigate: (target: DashboardTarget) => void
+  can?: (permission: ArgusPermission) => boolean
   onQuickAction: (action: 'issue' | 'return' | 'count') => void
   /** Injectable clock for tests; defaults to the system clock. */
   now?: () => Date
@@ -146,7 +148,8 @@ const SEVERITY: Record<AlertSeverity, { label: string; icon: typeof Info }> = {
  * the shared projection through the readiness engine, so all devices agree; every node, alert and
  * tile is a real button that opens the matching screen.
  */
-export function Dashboard({ projection, sync, unitName, navigate, onQuickAction, now = systemClock, weights, acknowledgementStorage, canViewActivity = true }: DashboardProps): JSX.Element {
+export function Dashboard({ projection, sync, unitName, navigate, onQuickAction, can = () => true, now = systemClock, weights, acknowledgementStorage, canViewActivity = true }: DashboardProps): JSX.Element {
+  const canQuickAction = (action: 'issue' | 'return' | 'count') => can(`inventory.${action}`)
   const current = useClock(now, CLOCK_INTERVAL_MS)
   const [showReadiness, setShowReadiness] = useState(false)
   const [ackStorage] = useState(() => acknowledgementStorage ?? browserAckStorage())
@@ -208,29 +211,31 @@ export function Dashboard({ projection, sync, unitName, navigate, onQuickAction,
 
       {amiOnTop && amiCard}
 
+      {(['issue', 'return', 'count'] as const).some(canQuickAction) && (
       <section className="dash-actions" aria-label="Quick actions">
-        <button type="button" className="dash-action issue" onClick={() => onQuickAction('issue')}>
+        {canQuickAction('issue') && <button type="button" className="dash-action issue" onClick={() => onQuickAction('issue')}>
           <ArrowUpFromLine aria-hidden="true" />
           <span>
             <b>ISSUE</b>
             <small>Hand out gear</small>
           </span>
-        </button>
-        <button type="button" className="dash-action return" onClick={() => onQuickAction('return')}>
+        </button>}
+        {canQuickAction('return') && <button type="button" className="dash-action return" onClick={() => onQuickAction('return')}>
           <ArrowDownToLine aria-hidden="true" />
           <span>
             <b>RETURN</b>
             <small>Take gear back</small>
           </span>
-        </button>
-        <button type="button" className="dash-action count" onClick={() => onQuickAction('count')}>
+        </button>}
+        {canQuickAction('count') && <button type="button" className="dash-action count" onClick={() => onQuickAction('count')}>
           <ClipboardCheck aria-hidden="true" />
           <span>
             <b>COUNT</b>
             <small>Shared count</small>
           </span>
-        </button>
+        </button>}
       </section>
+      )}
 
       <ReadinessTree nodes={nodes} overall={breakdown.overall} openDetails={() => setShowReadiness(true)} />
 
@@ -260,7 +265,7 @@ export function Dashboard({ projection, sync, unitName, navigate, onQuickAction,
         )}
       </section>
 
-      <GettingStarted projection={projection} navigate={navigate} />
+      <GettingStarted projection={projection} navigate={navigate} can={can} />
 
       <DashboardTiles projection={projection} current={current} navigate={navigate} canViewActivity={canViewActivity} />
 
@@ -519,27 +524,31 @@ function NextEvent({ event, current, open }: { event: ArgusAppProjection['calend
 }
 
 /** Shown to a brand-new unit until its first sizes, cadets and events exist, so an empty dashboard still has a clear next step. */
-function GettingStarted({ projection, navigate }: { projection: ArgusAppProjection; navigate: (target: DashboardTarget) => void }) {
-  const steps: Array<{ done: boolean; title: string; detail: string; target: DashboardTarget }> = [
+function GettingStarted({ projection, navigate, can }: { projection: ArgusAppProjection; navigate: (target: DashboardTarget) => void; can: (permission: ArgusPermission) => boolean }) {
+  const setupSteps: Array<{ allowed: boolean; done: boolean; title: string; detail: string; target: DashboardTarget }> = [
     {
+      allowed: can('inventory.create') || can('inventory.adjust') || can('inventory.count'),
       done: projection.inventory.some(item => item.onHand > 0),
       title: 'Stock your inventory',
       detail: 'Add the sizes you carry, then receive or count what is on the shelf.',
       target: { tab: 'inventory' },
     },
     {
+      allowed: can('cadets.manage'),
       done: projection.cadets.length > 0,
       title: 'Add your cadets',
       detail: 'Cadets are listed by cadet ID; names stay encrypted.',
       target: { tab: 'cadets' },
     },
     {
+      allowed: can('calendar.write'),
       done: projection.calendar.some(event => event.active),
       title: 'Schedule supply events',
       detail: 'Enter this year’s NCO, BLT, AMI, Military Ball and End-of-Year dates.',
       target: { tab: 'calendar' },
     },
   ]
+  const steps = setupSteps.filter(step => step.allowed)
   if (steps.every(step => step.done)) return null
   return (
     <section className="dash-panel dash-setup" aria-labelledby="dash-setup-heading">

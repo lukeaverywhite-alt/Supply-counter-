@@ -67,7 +67,7 @@
 .dash-clock > span { color: var(--color-text-secondary); font-size: 0.75rem; font-weight: 600; }
 
 /* ---------- quick actions ---------- */
-.dash-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.dash-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
 .dash-action {
   min-height: 76px;
   display: flex;

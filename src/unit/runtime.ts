@@ -7,7 +7,8 @@ import { WhatsOnChainApi } from '../chain/woc'
 import { canonicalize } from '../distributed/canonical'
 import { DistributedAppController, type ArgusAppProjection } from '../distributed/appIntegration'
 import { isAuthorBoundEventId, unsignedEventJson } from '../distributed/replica'
-import type { ArgusRole, AuthorityCredential, NoticeAudience, SignedArgusEvent } from '../distributed/types'
+import { sameAccess, validMemberAccess } from '../auth/memberAccess'
+import type { ArgusPermission, ArgusRole, AuthorityCredential, NoticeAudience, SignedArgusEvent } from '../distributed/types'
 import { decodeTicketCode, encodeTicketCode, makeTicketSecret } from '../identity/ticketCode'
 import { deriveTicketKeys, newTicketEcdhKeyPair, newTicketId } from '../identity/ticketKeys'
 import { unsignedKeyGrantFields, unwrapEpochKeyFromGrant, wrapEpochKeyForGrant } from '../private-sync/keyGrant'
@@ -231,7 +232,8 @@ export class UnitRuntime {
     if (me.status !== 'ACTIVE' || me.credentialId === record.credential?.credentialId || !me.credentialEventId) return
     const credential = projection.events.find(stored => stored.event.eventId === me.credentialEventId)?.event.payload.credential as AuthorityCredential | undefined
     if (!credential || credential.credentialId !== me.credentialId || credential.subjectPublicIdentity !== record.signingIdentity || !this.authorization.hasCredential(credential.credentialId)) return
-    await updateDeviceCredential(this.device, credential, this.storage)
+    const issuer = this.authorization.credentialFor(credential.issuedBy, credential.issuedAt)
+    await updateDeviceCredential(this.device, credential, this.storage, issuer)
   }
   /** Opens this device's copy of every unit key generation it has been given (directly, through the unit recovery key, or to the ticket it joined by). */
   private async installGrantedKeys(projection: ArgusAppProjection) {
@@ -292,10 +294,26 @@ export class UnitRuntime {
     this.requireMaster()
     const member = await this.activeMember(publicIdentity)
     if (member.role === role) throw new Error(`${member.displayName} is already ${role}.`)
+    return this.replaceMemberCredential(member, role, ROLE_PERMISSIONS[role], 1)
+  }
+
+  async changeMemberAccess(publicIdentity: string, expectedCredentialId: string, selected: readonly ArgusPermission[], staffTicketsDisabled = false) {
+    this.requireMaster()
+    const member = await this.activeMember(publicIdentity)
+    if (member.credentialId !== expectedCredentialId) throw new Error('This person’s access changed. Close the editor and review their current access.')
+    const defaults = ROLE_PERMISSIONS[member.role], permissions = [...new Set(selected)]
+    if (!validMemberAccess(member.role, permissions, defaults)) throw new Error('Choose only the available staff permissions.')
+    if (staffTicketsDisabled && member.role !== 'INSTRUCTOR') throw new Error('Only an Instructor has optional staff invitation access.')
+    const version = !staffTicketsDisabled && sameAccess(permissions, defaults) ? 1 : 2
+    return this.replaceMemberCredential(member, member.role, permissions, version, true, staffTicketsDisabled)
+  }
+
+  private async replaceMemberCredential(member: ArgusAppProjection['members'][number], role: ArgusRole, permissions: readonly ArgusPermission[], credentialVersion: 1 | 2, accessChange?: true, staffTicketsDisabled = false) {
     const signer = this.signerFor(member.role, role), now = new Date().toISOString()
-    const credential = await issueCredential(signer, { subjectPublicIdentity: member.publicIdentity, role, permissions: [...ROLE_PERMISSIONS[role]], issuedAt: now, ...(member.expiresAt && member.expiresAt > now ? { expiresAt: member.expiresAt } : {}) })
-    const revocation = await issueRevocation(signer, { credentialId: member.credentialId, subjectPublicIdentity: member.publicIdentity } as AuthorityCredential, now)
-    const projection = await this.controller.changeRole({ credential, revocation })
+    if (member.expiresAt && member.expiresAt <= now) throw new Error('This person’s access has expired.')
+    const credential = await issueCredential(signer, { credentialVersion, ...(staffTicketsDisabled && { staffTicketsDisabled: true }), subjectPublicIdentity: member.publicIdentity, role, permissions: [...permissions], issuedAt: now, ...(member.expiresAt ? { expiresAt: member.expiresAt } : {}) })
+    const revocation = await issueRevocation(signer, { credentialId: member.credentialId, subjectPublicIdentity: member.publicIdentity } as AuthorityCredential, now, undefined, accessChange ? credential.credentialId : undefined)
+    const projection = await this.controller.changeRole({ credential, revocation, ...(accessChange && { accessChange }) })
     void this.transport.poke()
     return this.settle(projection)
   }
@@ -359,6 +377,7 @@ export class UnitRuntime {
   async issueTicket(displayName: string, role: ArgusRole, options: { satoshis?: number } = {}): Promise<IssuedTicket> {
     const name = displayName.trim(); if (!name || name.length > 60) throw new Error('Enter the person’s name or call sign (1–60 characters).')
     this.requireTicketIssuer(role)
+    if (this.device.record.credential?.staffTicketsDisabled) throw new Error('Your Master has turned off staff invitations for you.')
     const signer = this.ticketSigner(role), satoshis = options.satoshis ?? DEFAULT_MEMBER_TOP_UP_SATOSHIS
     if (!Number.isSafeInteger(satoshis) || satoshis < 100) throw new Error('A ticket needs at least 100 starter satoshis.')
     const balance = await this.wallet.refresh().catch(() => this.wallet.balance())

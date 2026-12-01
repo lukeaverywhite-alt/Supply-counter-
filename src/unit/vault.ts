@@ -194,10 +194,11 @@ export function setCurrentEpoch(device: UnlockedDevice, epochId: string, storage
   device.record = saveDeviceVault({ ...device.record, unit: { ...unit, currentEpoch: epochId } }, storage)
 }
 /** A Master changed this device's role (or re-issued its credential). Promotion to Master makes the unit keys re-wrappable. */
-export async function updateDeviceCredential(device: UnlockedDevice, credential: AuthorityCredential, storage: Storage2) {
+export async function updateDeviceCredential(device: UnlockedDevice, credential: AuthorityCredential, storage: Storage2, issuer?: AuthorityCredential) {
   if (credential.subjectPublicIdentity !== device.record.signingIdentity) throw new Error('That credential belongs to someone else.')
   const record: DeviceVaultRecord = { ...device.record, role: credential.role, credential }
   if (credential.issuedBy === record.unit?.authorityIdentity) delete record.issuerCredential
+  else if (issuer?.subjectPublicIdentity === credential.issuedBy) record.issuerCredential = issuer
   device.record = saveDeviceVault(record, storage)
   for (const epoch of record.unit?.epochs ?? []) { const sealed = record.secrets[epochSecretName(epoch)]; if (sealed) device.unitKeys.set(epoch, await importUnitKey(await unseal(device.vaultKey, epochSecretName(epoch), sealed), credential.role === 'MASTER')) }
 }

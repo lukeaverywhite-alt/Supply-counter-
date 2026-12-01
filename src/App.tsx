@@ -536,6 +536,7 @@ function AuthenticatedApp({
               runtime?.device.record.unit?.unitName ?? "A.R.G.U.S. demo"
             }
             canViewActivity={canViewActivity}
+            can={can}
             navigate={openTarget}
             onQuickAction={(action) => {
               if (action === "count") setTab("count");
@@ -627,7 +628,7 @@ function AuthenticatedApp({
           <CommandCenter
             projection={projection}
             hasRuntime={Boolean(runtime)}
-            canMakeTickets={Boolean(
+            canOpenTickets={Boolean(
               runtime &&
               !revoked &&
               (role === "MASTER" || role === "INSTRUCTOR"),
@@ -659,7 +660,7 @@ function AuthenticatedApp({
           ))}
         </nav>
       )}
-      {(panel === "cadet-issue" || panel === "cadet-return") && (
+      {((panel === "cadet-issue" && can("inventory.issue")) || (panel === "cadet-return" && can("inventory.return"))) && (
         <SupplyWorkflow
           mode={panel === "cadet-issue" ? "ISSUE" : "RETURN"}
           projection={projection}
@@ -680,7 +681,7 @@ function AuthenticatedApp({
           close={() => setPanel(null)}
         />
       )}
-      {panel === "import" && (
+      {panel === "import" && can("cadets.manage") && (
         <RosterImportPanel
           projection={projection}
           controller={controller}
@@ -690,7 +691,7 @@ function AuthenticatedApp({
           close={() => setPanel(null)}
         />
       )}
-      {panel === "rollover" && (
+      {panel === "rollover" && can("cadets.manage") && (
         <RolloverPanel
           projection={projection}
           controller={controller}
@@ -738,7 +739,7 @@ function AuthenticatedApp({
           notify={notify}
         />
       )}
-      {panel === "tickets" && runtime && (
+      {panel === "tickets" && runtime && !revoked && (role === "MASTER" || role === "INSTRUCTOR") && (
         <TicketsPanel
           runtime={runtime}
           projection={projection}
@@ -798,7 +799,7 @@ type CommandAction = [Exclude<Panel, null>, string, string, typeof Activity];
 function CommandCenter({
   projection,
   hasRuntime,
-  canMakeTickets,
+  canOpenTickets,
   can,
   open,
   settings,
@@ -806,7 +807,7 @@ function CommandCenter({
 }: {
   projection: ArgusAppProjection;
   hasRuntime: boolean;
-  canMakeTickets: boolean;
+  canOpenTickets: boolean;
   can: (permission: ArgusPermission) => boolean;
   open: (p: Panel) => void;
   settings: () => void;
@@ -817,15 +818,15 @@ function CommandCenter({
         [
           "members",
           "Members & access",
-          "See who is in the unit, change roles, remove people",
+          can("users.manageRoles") ? "Edit individual access, change roles and remove members" : "See who is in the unit",
           KeyRound,
         ],
-        ...(canMakeTickets
+        ...(canOpenTickets
           ? ([
               [
                 "tickets",
                 "Tickets",
-                "Make a ticket for a new person, see tickets out, cancel one",
+                "Manage staff invitations and see which tickets are open",
                 Ticket,
               ],
             ] as CommandAction[])
@@ -833,7 +834,7 @@ function CommandCenter({
         [
           "notices",
           "Notices",
-          "Send a notice to all cadets, and see the notices already sent",
+          can("notices.send") ? "Send a notice to cadets or review earlier notices" : "Review earlier cadet notices",
           Megaphone,
         ],
         [

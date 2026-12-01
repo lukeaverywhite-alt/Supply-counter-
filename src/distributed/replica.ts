@@ -1,4 +1,4 @@
-import { ROLE_PERMISSIONS, ticketRuleViolation, type AuthorizationService } from '../auth/authorization'
+import { ticketRuleViolation, type AuthorizationService } from '../auth/authorization'
 import { canonicalize, sha256 } from './canonical'
 import { applyDelivery, isVerified, sameDelivery, type EventDelivery } from './delivery'
 import type { ArgusIdentityProvider } from '../identity/identity'
@@ -555,9 +555,9 @@ export class ArgusReplica {
     return this.commit({ eventType: 'AUTHORITY_REVOKED', entityId: revocation.subjectPublicIdentity, payload: { revocation }, ...options })
   }
   /** A new credential with the new role replaces the old one, which is revoked in the same event, so there is never a moment with two roles or none. */
-  async changeRole(input: { credential: AuthorityCredential; revocation: AuthorityRevocation }, options: CommandOptions = {}) {
+  async changeRole(input: { credential: AuthorityCredential; revocation: AuthorityRevocation; accessChange?: true }, options: CommandOptions = {}) {
     await this.actor('users.manageRoles', options.timestamp)
-    return this.commit({ eventType: 'ROLE_CHANGED', entityId: input.credential.subjectPublicIdentity, payload: { credential: input.credential, revocation: input.revocation }, ...options })
+    return this.commit({ eventType: 'ROLE_CHANGED', entityId: input.credential.subjectPublicIdentity, payload: { ...input }, ...options })
   }
   /** Publishes a new unit key generation: one wrapped copy per remaining member. The envelope is sealed under previousEpoch (see UnitEventSyncProvider). */
   async rotateUnitKey(input: { epochId: string; previousEpoch: string; reason: 'REVOCATION' | 'MANUAL'; grants: KeyGrantRecord[]; grantorEcdhPublicKey: string }, options: CommandOptions = {}) {
@@ -595,7 +595,9 @@ export class ArgusReplica {
     if (!credential) throw new Error('Unauthorized: only a Master or an Instructor can make tickets.')
     const member = state.members.find(candidate => candidate.publicIdentity === event.actorPublicIdentity)
     if (member?.status === 'REVOKED') throw new Error('Recorded after the author’s access was removed.')
-    return member?.roleChangedAt ? member.role : credential.role
+    const current = member?.roleChangedAt ? this.authorization.credentialById(member.credentialId) : credential
+    if (!current || (event.eventType === 'TICKET_ISSUED' && (credential.staffTicketsDisabled || current.staffTicketsDisabled))) throw new Error('Staff invitations are disabled for this person.')
+    return current.role
   }
 
   // ---------- cadet channels (docs/adr/013-cadet-channels.md) ----------
@@ -662,7 +664,7 @@ export class ArgusReplica {
       // folded, the author's later records are held to it, so a back-dated timestamp cannot slip work past it.
       const member = state.members.find(candidate => candidate.publicIdentity === event.actorPublicIdentity)
       if (member?.status === 'REVOKED') throw new Error('Recorded after the author’s access was removed.')
-      if (member?.roleChangedAt && !ROLE_PERMISSIONS[member.role].includes(permission)) throw new Error(`Unauthorized: ${permission} is required.`)
+      if (member?.roleChangedAt && !this.authorization.credentialById(member.credentialId)?.permissions.includes(permission)) throw new Error(`Unauthorized: ${permission} is required.`)
     }
     switch (event.eventType) {
       case 'INVENTORY_ITEM_CREATED': {

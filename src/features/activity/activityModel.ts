@@ -120,6 +120,7 @@ export function describeActivity(projection: Projection, record: StoredEvent, me
     case 'AUTHORITY_REVOKED':
       return { title: `Removed access for ${person(event.entityId)}`, record: { kind: 'Member', label: person(event.entityId) } }
     case 'ROLE_CHANGED': {
+      if (payload.accessChange === true) return { title: `Updated individual access for ${person(event.entityId)}`, record: { kind: 'Member', label: person(event.entityId) } }
       const { role, credentialId } = (payload.credential ?? {}) as { role?: string; credentialId?: unknown }
       // A credential re-issued with its role's current permissions (mw-kmgi38.11) is not a new role.
       if (role && typeof credentialId === 'string' && isReissuedCredential({ credentialId })) return { title: `${person(event.entityId)} has the current ${roleLabel(role)} permissions`, record: { kind: 'Member', label: person(event.entityId) } }
