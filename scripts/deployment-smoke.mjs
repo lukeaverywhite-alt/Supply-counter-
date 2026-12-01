@@ -1,6 +1,8 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { extname, join, normalize } from 'node:path'
+import { JSDOM } from 'jsdom'
+import { PNG } from 'pngjs'
 
 const dist = join(process.cwd(), 'dist')
 const mountPath = '/argus/'
@@ -15,6 +17,7 @@ const contentTypes = {
   '.html': 'text/html',
   '.js': 'text/javascript',
   '.json': 'application/json',
+  '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json',
 }
@@ -47,6 +50,7 @@ try {
   if (!page.ok) throw new Error(`Deployed page returned HTTP ${page.status}`)
 
   const html = await page.text()
+  const document = new JSDOM(html, { url: baseUrl }).window.document
   const references = [...html.matchAll(/(?:src|href)="(\.\/[^"#]+)"/g)].map((match) => match[1])
   if (!references.some((path) => path.endsWith('.js'))) throw new Error('Built page has no JavaScript bundle')
   if (!references.some((path) => path.endsWith('.css'))) throw new Error('Built page has no stylesheet bundle')
@@ -56,10 +60,27 @@ try {
     if (!response.ok) throw new Error(`${reference} returned HTTP ${response.status}`)
   }
 
-  const manifestResponse = await fetch(new URL('./manifest.webmanifest', baseUrl))
+  const manifestLink = document.querySelector('link[rel="manifest"]')
+  if (!manifestLink) throw new Error('The app does not link its install manifest')
+  const manifestResponse = await fetch(manifestLink.href)
   const manifest = await manifestResponse.json()
   if (manifest.start_url !== './' || manifest.scope !== './' || manifest.display !== 'standalone') {
     throw new Error('Manifest is not configured for a repository-path standalone deployment')
+  }
+
+  const touchIcon = document.querySelector('link[rel="apple-touch-icon"]')
+  if (!touchIcon) throw new Error('Missing iPhone Home Screen icon')
+  const verifyIcon = async (url, size) => {
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(`Cannot load install icon at ${url}`)
+    const png = PNG.sync.read(Buffer.from(await response.arrayBuffer()))
+    if (png.width !== size || png.height !== size) throw new Error(`Wrong icon dimensions at ${url}`)
+  }
+  await verifyIcon(touchIcon.href, 180)
+  for (const size of [192, 512]) {
+    const icon = manifest.icons.find(icon => icon.type === 'image/png' && icon.sizes === `${size}x${size}` && (icon.purpose || 'any').split(' ').includes('any'))
+    if (!icon) throw new Error(`Missing ${size}px Android install icon`)
+    await verifyIcon(new URL(icon.src, manifestResponse.url), size)
   }
 
   const worker = readFileSync(join(dist, 'sw.js'), 'utf8')

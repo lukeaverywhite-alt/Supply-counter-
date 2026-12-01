@@ -2,7 +2,18 @@
 
 **Asset Readiness & Gear Utility System** is a phone-first inventory and uniform-issuance application designed for Bethel Navy NJROTC supply operations.
 
-This repository, [Jonathan-A-White/argus](https://github.com/Jonathan-A-White/argus), is a fork of [lukeaverywhite-alt/Supply-counter-](https://github.com/lukeaverywhite-alt/Supply-counter-), live at <https://jonathan-a-white.github.io/argus/>.
+## Install ARGUS on your phone
+
+**[Install ARGUS on iPhone or Android](https://lukeaverywhite-alt.github.io/Supply-counter-/?install=1)**
+
+Open the link on the phone you use for supply. If it opens inside the GitHub app, use its menu to open the page in Safari or Chrome.
+
+| Phone | Add the ARGUS shield to your Home Screen |
+| --- | --- |
+| iPhone · Safari | Tap **Share** (under **More** in some layouts) → **Add to Home Screen**. Turn on **Open as Web App** if shown, then tap **Add**. |
+| Android · Chrome | Tap **Install ARGUS** if offered. You can also open **⋮** → **Install and create shortcut** or **Add to Home screen** → **Install**. Some versions show **Install app** directly. |
+
+Open **ARGUS** from the new icon. If this is your first sign-in for an existing unit, choose **I have a ticket** and use the ticket your unit issued to you.
 
 This repository currently contains the first functional front-end prototype. It uses fictional demonstration records only; no uploaded roster names or unverified inventory quantities are included.
 
