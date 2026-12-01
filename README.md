@@ -15,6 +15,8 @@ Open the link on the phone you use for supply. If it opens inside the GitHub app
 
 Open **ARGUS** from the new icon. If this is your first sign-in for an existing unit, choose **I have a ticket** and use the ticket your unit issued to you.
 
+Tap **Join unit** once. If you see **Finishing joining**, ARGUS has saved your registration and will retry when the connection returns. If you close it, reopen ARGUS the same way on that phone and enter your passphrase. Staff tickets open the supply dashboard and cadet tickets open **My gear**.
+
 This repository currently contains the first functional front-end prototype. It uses fictional demonstration records only; no uploaded roster names or unverified inventory quantities are included.
 
 ## What it does now

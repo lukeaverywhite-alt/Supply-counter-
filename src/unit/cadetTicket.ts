@@ -9,8 +9,8 @@ import { deriveTicketKeys, type TicketKeys } from '../identity/ticketKeys'
 import { MAX_DEVICE_LABEL_LENGTH, parseCadetTicketPackage } from '../private-sync/schema'
 import type { CadetJoinedRecord, CadetTicketPackage } from '../private-sync/types'
 import { importChannelKey, sealToChannel, serializeChannelEnvelope } from './envelope'
-import { TicketRefusal, refuseSpentOrExpired, ticketCheckTime, ticketHistory } from './ticketRedemption'
-import { CADET_VAULT_STORAGE_KEY, DEVICE_VAULT_STORAGE_KEY, completeCadetRedemption, createCadetVault, forgetCadetRedemption, loadCadetVault, readCadetRedemption, sealCadetRedemption, unlockCadetDevice, validatePassphrase, type CadetDevice, type UnlockedCadetDevice } from './vault'
+import { TicketRefusal, broadcastTicket, refuseSpentOrExpired, ticketCheckTime, ticketHistory } from './ticketRedemption'
+import { CADET_VAULT_STORAGE_KEY, DEVICE_VAULT_STORAGE_KEY, completeCadetRedemption, createCadetVault, forgetCadetRedemption, loadCadetVault, readCadetRedemption, sealCadetRedemption, unlockCadetDevice, validatePassphrase, type CadetDevice, type CadetJoinIntent, type CadetRedemptionInProgress, type UnlockedCadetDevice } from './vault'
 
 /*
  * Redeeming a cadet's ticket on the cadet's own phone (docs/adr/013-cadet-channels.md, mw-kmgi38.2). The code leads to the ticket's
@@ -72,7 +72,7 @@ async function buildRedemption(api: ChainApi, opened: OpenedCadetTicket, joined:
   // Markers: the spend shows at the ticket's address (a second phone reads it was used) and at the channel's (staff find the record).
   for (const marker of [keys.address, ticket.channelAddress]) tx.addOutput({ lockingScript: anchorLockingScript(marker), satoshis: MARKER_SATOSHIS })
   tx.addOutput({ lockingScript: new P2PKH().lock(invitation.returnAddress), change: true })
-  try { await tx.fee(new SatoshisPerKilobyte(DEFAULT_FEE_SAT_PER_KB)) } catch (error) { if (error instanceof RangeError) throw new Error('The ticket’s funding is too small to pay for joining.', { cause: error }); throw error }
+  try { await tx.fee(new SatoshisPerKilobyte(DEFAULT_FEE_SAT_PER_KB)) } catch (error) { if (error instanceof RangeError) throw new TicketRefusal('UNDERFUNDED'); throw error }
   await tx.sign()
   return { txid: tx.id('hex'), hex: tx.toHex() }
 }
@@ -91,24 +91,36 @@ export async function redeemCadetTicket(ticket: OpenedCadetTicket | string, inpu
   if (storage.getItem(DEVICE_VAULT_STORAGE_KEY)) throw new Error('This device already belongs to a unit.')
   const stored = loadCadetVault(storage)
   if (!stored) validatePassphrase(input.passphrase)
-  let device = stored ? await unlockCadetDevice(stored, input.passphrase) : undefined, created = false
-  if (device?.cadet) throw new Error('This phone already belongs to a cadet.')
-  const inProgress = device ? await readCadetRedemption(device) : undefined
-  const opened = typeof ticket === 'string' ? await openCadetTicket(ticket, { api, now, ...(inProgress ? { ownSpend: inProgress.txid } : {}) }) : ticket
-  const { invitation } = opened.ticket
-  if (inProgress && inProgress.ticketId !== invitation.ticketId) throw new Error('This phone is already joining with another ticket.')
+  const existing = stored ? await unlockCadetDevice(stored, input.passphrase) : undefined
+  if (existing?.cadet) throw new Error('This phone already belongs to a cadet.')
+  const pending = existing ? await readCadetRedemption(existing) : undefined
+  const ownSpend = pending && 'txid' in pending ? pending.txid : undefined
+  const opened = typeof ticket === 'string' ? await openCadetTicket(ticket, { api, now, ownSpend }) : ticket
+  if (pending && pending.ticketId !== opened.ticketId) throw new Error('This phone is already joining with another ticket.')
+  const intent = { ticketId: opened.ticketId, code: opened.code, deviceLabel }
+  const device = existing ?? await createCadetVault(input.passphrase, storage, intent)
+  if (existing && !pending) await sealCadetRedemption(device, intent, storage)
+  try {
+    return await finishCadetRedemption(device, pending ?? intent, opened, { api, storage, now })
+  } catch (error) {
+    if (error instanceof TicketRefusal && error.reason !== 'NOT_ON_NETWORK') forgetCadetRedemption(device, storage)
+    if (!existing && !await readCadetRedemption(device)) storage.removeItem(CADET_VAULT_STORAGE_KEY)
+    throw error
+  }
+}
 
-  let redemption = inProgress
-  if (!redemption) {
+async function finishCadetRedemption(device: UnlockedCadetDevice, pending: CadetRedemptionInProgress | CadetJoinIntent, opened: OpenedCadetTicket, { api, storage, now }: Required<CadetRedeemOptions>): Promise<CadetRedemptionResult> {
+  const { invitation } = opened.ticket
+  let redemption: CadetRedemptionInProgress
+  if ('txid' in pending) redemption = pending
+  else {
     const joinedAt = new Date(Math.max(now().getTime(), Date.parse(opened.checkedAt), Date.parse(invitation.issuedAt))).toISOString()
     if (Date.parse(joinedAt) >= Date.parse(invitation.expiresAt)) throw new TicketRefusal('EXPIRED')
-    redemption = { ticketId: invitation.ticketId, code: opened.code, joinedAt, ...await buildRedemption(api, opened, { kind: 'CADET_JOINED', joinedAt, deviceLabel }) }
-    if (!device) { device = await createCadetVault(input.passphrase, storage); created = true }
-    // Sealed before it is sent: a restart resends these very bytes, never a second, conflicting spend.
+    const tx = await buildRedemption(api, opened, { kind: 'CADET_JOINED', joinedAt, deviceLabel: pending.deviceLabel })
+    redemption = { ticketId: invitation.ticketId, code: opened.code, joinedAt, ...tx }
     await sealCadetRedemption(device, redemption, storage)
   }
-  const outcome = await api.broadcast(redemption.hex).catch((error: unknown) => ({ status: 'ambiguous' as const, message: error instanceof Error ? error.message : String(error) }))
-  if (!device) throw new Error('This phone’s redemption was lost.')
+  const outcome = await broadcastTicket(api, redemption.hex, opened.keys, invitation.funding).catch((error: unknown) => ({ status: 'ambiguous' as const, message: error instanceof Error ? error.message : String(error) }))
   if (outcome.status === 'ambiguous') return { status: 'PENDING', device, txid: redemption.txid }
   if (outcome.status === 'accepted') {
     const { ticket: { unit, channelKey, channelAddress: channel, noticesKey, noticesAddress } } = opened
@@ -116,7 +128,7 @@ export async function redeemCadetTicket(ticket: OpenedCadetTicket | string, inpu
     return { status: 'ACTIVE', device: await completeCadetRedemption(device, cadet, storage), txid: redemption.txid }
   }
   // Refused: the phone keeps nothing, so it can try another code under another passphrase.
-  if (created) storage.removeItem(CADET_VAULT_STORAGE_KEY); else forgetCadetRedemption(device, storage)
+  forgetCadetRedemption(device, storage)
   if (outcome.status !== 'conflict') throw new Error(`The network refused this redemption (${outcome.message}). Try again.`)
   // The funding output was spent first: by a cancellation, or by another phone. Read which, and say so.
   await openCadetTicket(opened.code, { api, now })
@@ -124,8 +136,17 @@ export async function redeemCadetTicket(ticket: OpenedCadetTicket | string, inpu
 }
 
 /** Finishes a cadet redemption a restart or an unanswered network left PENDING, with the same transaction. Undefined when none is in progress. */
-export async function resumeCadetRedemption(input: { passphrase: string }, options: CadetRedeemOptions = {}) {
-  const stored = loadCadetVault(options.storage ?? localStorage); if (!stored) return undefined
-  const inProgress = await readCadetRedemption(await unlockCadetDevice(stored, input.passphrase))
-  return inProgress ? redeemCadetTicket(inProgress.code, input, options) : undefined
+export async function resumeCadetRedemption(input: { passphrase: string } | UnlockedCadetDevice, options: CadetRedeemOptions = {}) {
+  const storage = options.storage ?? localStorage, api = options.api ?? new WhatsOnChainApi(), now = options.now ?? (() => new Date())
+  const stored = loadCadetVault(storage); if (!stored) return undefined
+  const device = 'passphrase' in input ? await unlockCadetDevice(stored, input.passphrase) : input
+  const pending = await readCadetRedemption(device)
+  if (!pending) return undefined
+  try {
+    const opened = await openCadetTicket(pending.code, { api, now, ownSpend: 'txid' in pending ? pending.txid : undefined })
+    return await finishCadetRedemption(device, pending, opened, { api, storage, now })
+  } catch (error) {
+    if (error instanceof TicketRefusal && error.reason !== 'NOT_ON_NETWORK') forgetCadetRedemption(device, storage)
+    throw error
+  }
 }

@@ -1,6 +1,6 @@
 import { Transaction } from '@bsv/sdk'
 import { IDBFactory } from 'fake-indexeddb'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { decodeArgusRecords } from '../chain/codec'
 import { FakeChain } from '../chain/fakeChain'
 import { canonicalize } from '../distributed/canonical'
@@ -142,6 +142,21 @@ describe('a ticket per cadet (ADR 013, mw-kmgi38.2)', { timeout: 240_000 }, () =
     expect(loadCadetVault(late)).toBeUndefined()
   })
 
+  it('resumes the checked cadet ticket after losing the connection before the transaction was built', async () => {
+    const ticket = await issue(master, chain, cadetId, true), store = phone()
+    const opened = await readCadetTicket(ticket.code, { api: chain })
+    const read = vi.spyOn(chain, 'txHex').mockRejectedValueOnce(new Error('offline'))
+    try {
+      await expect(redeemCadetTicket(opened, { passphrase: PASSPHRASE }, { api: chain, storage: store })).rejects.toThrow('offline')
+    } finally { read.mockRestore() }
+    const saved = loadCadetVault(store)!
+    expect(saved.secrets.redeeming).toBeDefined()
+    expect(JSON.stringify(saved)).not.toContain(ticket.code)
+    expect((await unlockCadetDevice(saved, PASSPHRASE)).cadet).toBeUndefined()
+    expect(await resumeCadetRedemption({ passphrase: PASSPHRASE }, { api: chain, storage: store })).toMatchObject({ status: 'ACTIVE', device: { cadet: { cadetId } } })
+    expect(store.getItem(DEVICE_VAULT_STORAGE_KEY)).toBeNull()
+  })
+
   it('an unanswered redemption is PENDING and resumes with the very same transaction; a staff code is not a cadet code, nor the reverse', async () => {
     const ticket = await issue(master, chain, cadetId, true), store = phone()
     chain.failNextBroadcasts('ambiguousButAccepted')
@@ -150,6 +165,8 @@ describe('a ticket per cadet (ADR 013, mw-kmgi38.2)', { timeout: 240_000 }, () =
     expect(pending.device.cadet).toBeUndefined()
     expect(Object.keys(loadCadetVault(store)!.secrets).sort()).toEqual(['check', 'redeeming'])
     await expect(resumeCadetRedemption({ passphrase: 'wrong passphrase 1' }, { api: chain, storage: store })).rejects.toThrow(/passphrase is not correct/)
+    // Some nodes answer the repeat submission with a spent-input conflict.
+    chain.failNextBroadcasts('conflict')
     const resumed = await resumeCadetRedemption({ passphrase: PASSPHRASE }, { api: chain, storage: store })
     expect(resumed).toMatchObject({ status: 'ACTIVE', txid: pending.txid, device: { cadet: { cadetId } } })
     expect(chain.spenderOf(ticket.funding.txid, ticket.funding.vout)).toBe(pending.txid)

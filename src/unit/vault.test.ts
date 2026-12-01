@@ -1,5 +1,5 @@
 import { IDBFactory } from 'fake-indexeddb'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_WALLET_DB_NAME, IndexedDbWalletStateStore } from '../chain/walletStore'
 import { IndexedDbLedgerStore } from './ledgerStore'
 import type { SignedArgusEvent } from '../distributed/types'
@@ -15,6 +15,29 @@ async function signedEvent(device: Awaited<ReturnType<typeof createMasterDevice>
   const event = { protocol: 'ARGUS' as const, protocolVersion: 1 as const, organizationId: device.record.unit!.unitId, eventVersion: 1 as const, eventId: crypto.randomUUID(), eventType: 'CADET_CREATED' as const, entityId: 'cadet_x', actorPublicIdentity: device.record.signingIdentity, timestamp: '2026-09-27T12:00:00.000Z', clock: 1, payload }
   return { ...event, signature: await device.identity.sign(canonicalize(event)) }
 }
+
+it('lets setup retry if the browser cannot open the new keys on the first attempt', async () => {
+  const storage = memoryStorage()
+  // The device record has been constructed when unlock first decrypts its signing key.
+  const decrypt = vi.spyOn(crypto.subtle, 'decrypt').mockRejectedValueOnce(new Error('Temporary key access failure'))
+  try {
+    await expect(vault.createJoiningDevice({ passphrase: PASS, displayName: 'Staff' }, storage)).rejects.toThrow()
+    expect(loadDeviceVault(storage)).toBeUndefined()
+  } finally { decrypt.mockRestore() }
+  const device = await vault.createJoiningDevice({ passphrase: PASS, displayName: 'Staff' }, storage)
+  expect(loadDeviceVault(storage)?.signingIdentity).toBe(device.record.signingIdentity)
+})
+
+it('keeps one identity when overlapping setup screens register the same browser', async () => {
+  const storage = memoryStorage()
+  const results = await Promise.allSettled([
+    vault.createJoiningDevice({ passphrase: PASS, displayName: 'Staff' }, storage),
+    vault.createCadetVault(PASS, storage),
+  ])
+  expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+  expect(results.filter(result => result.status === 'rejected')).toHaveLength(1)
+  expect([loadDeviceVault(storage), vault.loadCadetVault(storage)].filter(Boolean)).toHaveLength(1)
+})
 
 describe('device vault and admission', { timeout: 60_000 }, () => {
   it('creates a Master device holding its own keys, a unit, and a self-issued MASTER credential — all sealed under one passphrase', async () => {

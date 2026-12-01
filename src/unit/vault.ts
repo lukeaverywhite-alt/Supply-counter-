@@ -118,14 +118,22 @@ export function loadDeviceVault(storage: Pick<Storage, 'getItem'> = localStorage
 }
 function saveDeviceVault(record: DeviceVaultRecord, storage: Storage2) { storage.setItem(DEVICE_VAULT_STORAGE_KEY, JSON.stringify(record)); return record }
 
-/** walletWif is only for scripted runs (e.g. the live testnet check reusing a faucet-funded key); the app always generates a fresh one. */
-async function createDevice(input: { passphrase: string; displayName: string; master?: { unitName: string }; walletWif?: string }, storage: Storage2) {
-  validatePassphrase(input.passphrase); const displayName = validateDisplayName(input.displayName)
+function requireUnregisteredDevice(storage: Storage2) {
   if (storage.getItem(DEVICE_VAULT_STORAGE_KEY) || storage.getItem(CADET_VAULT_STORAGE_KEY)) throw new Error('This device is already set up. Unlock it instead.')
+}
+
+/** walletWif is only for scripted runs (e.g. the live testnet check reusing a faucet-funded key); the app always generates a fresh one. */
+async function createDevice(input: { passphrase: string; displayName: string; master?: { unitName: string }; joining?: { ticketId: string; code: string }; walletWif?: string }, storage: Storage2) {
+  validatePassphrase(input.passphrase); const displayName = validateDisplayName(input.displayName)
+  requireUnregisteredDevice(storage)
   const salt = crypto.getRandomValues(new Uint8Array(16)), vaultKey = await deriveVaultKey(input.passphrase, salt), createdAt = new Date().toISOString()
   const signing = await newSigningKey(), ecdh = await newEcdhKey(), wallet = input.walletWif ? walletFromWif(input.walletWif) : newWalletWif()
   const secrets: Record<string, SealedSecret> = { signing: await seal(vaultKey, 'signing', signing.jwk), ecdh: await seal(vaultKey, 'ecdh', ecdh.jwk), wallet: await seal(vaultKey, 'wallet', wallet.wif) }
   const record: DeviceVaultRecord = { version: 2, kdf: { name: 'PBKDF2-SHA-256', iterations: KDF_ITERATIONS, salt: b64url(salt) }, secrets, signingIdentity: signing.identity, ecdhPublicKey: ecdh.publicKey, walletAddress: wallet.address, displayName, role: 'PENDING', createdAt }
+  if (input.joining) {
+    const name = REDEEMING_PREFIX + input.joining.ticketId
+    secrets[name] = await seal(vaultKey, name, JSON.stringify({ code: input.joining.code }))
+  }
   if (input.master) {
     const unitName = input.master.unitName.trim(); if (!unitName || unitName.length > 80) throw new Error('Enter the unit name (1–80 characters).')
     const authority = await newSigningKey(), epoch = 'e1', unitKey = b64url(crypto.getRandomValues(new Uint8Array(32)))
@@ -137,13 +145,15 @@ async function createDevice(input: { passphrase: string; displayName: string; ma
     record.unit = { unitId: `u-${randomHex(10)}`, unitName, authorityIdentity: authority.identity, currentEpoch: epoch, epochs: [epoch], joinedAt: createdAt }
     record.admissions = []
   }
+  const device = await unlockDevice(record, input.passphrase)
+  requireUnregisteredDevice(storage)
   saveDeviceVault(record, storage)
-  return unlockDevice(record, input.passphrase)
+  return device
 }
 /** First device of a unit: creates the unit, its authority key, the first unit data key, and self-issues a MASTER credential. */
 export const createMasterDevice = (input: { passphrase: string; displayName: string; unitName: string; walletWif?: string }, storage: Storage2 = localStorage) => createDevice({ passphrase: input.passphrase, displayName: input.displayName, master: { unitName: input.unitName }, ...(input.walletWif ? { walletWif: input.walletWif } : {}) }, storage)
 /** Any other device: creates its own keys, then redeems an admission ticket (ticketRedemption.ts) to join the unit. */
-export const createJoiningDevice = (input: { passphrase: string; displayName: string; walletWif?: string }, storage: Storage2 = localStorage) => createDevice(input, storage)
+export const createJoiningDevice = (input: { passphrase: string; displayName: string; walletWif?: string; joining?: { ticketId: string; code: string } }, storage: Storage2 = localStorage) => createDevice(input, storage)
 
 const failures = { count: 0, blockedUntil: 0 }
 export async function unlockDevice(record: DeviceVaultRecord, passphrase: string): Promise<UnlockedDevice> {
@@ -229,15 +239,15 @@ export function forgetTicketSecret(device: UnlockedDevice, ticketId: string, sto
  * the network decides, so it resumes with the same transaction after a restart (never a second, conflicting one).
  */
 const REDEEMING_PREFIX = 'redeeming:'
-export type RedemptionInProgress = { ticketId: string; code: string; txid: string }
+export type RedemptionInProgress = { ticketId: string; code: string; txid?: string; hex?: string }
 export async function sealRedemption(device: UnlockedDevice, redemption: RedemptionInProgress, storage: Storage2) {
   const name = `${REDEEMING_PREFIX}${redemption.ticketId}`
-  device.record = saveDeviceVault({ ...device.record, secrets: { ...device.record.secrets, [name]: await seal(device.vaultKey, name, JSON.stringify({ code: redemption.code, txid: redemption.txid })) } }, storage)
+  device.record = saveDeviceVault({ ...device.record, secrets: { ...device.record.secrets, [name]: await seal(device.vaultKey, name, JSON.stringify({ code: redemption.code, txid: redemption.txid, hex: redemption.hex })) } }, storage)
 }
 export async function readRedemption(device: UnlockedDevice): Promise<RedemptionInProgress | undefined> {
   const name = Object.keys(device.record.secrets).find(candidate => candidate.startsWith(REDEEMING_PREFIX)); if (!name) return undefined
-  const { code, txid } = JSON.parse(await unseal(device.vaultKey, name, device.record.secrets[name])) as { code: string; txid: string }
-  return { ticketId: name.slice(REDEEMING_PREFIX.length), code, txid }
+  const { code, txid, hex } = JSON.parse(await unseal(device.vaultKey, name, device.record.secrets[name])) as Omit<RedemptionInProgress, 'ticketId'>
+  return { ticketId: name.slice(REDEEMING_PREFIX.length), code, txid, hex }
 }
 const withoutRedemption = (secrets: Record<string, SealedSecret>) => Object.fromEntries(Object.entries(secrets).filter(([name]) => !name.startsWith(REDEEMING_PREFIX)))
 export function forgetRedemption(device: UnlockedDevice, storage: Storage2) { device.record = saveDeviceVault({ ...device.record, secrets: withoutRedemption(device.record.secrets) }, storage) }
@@ -258,10 +268,11 @@ export async function completeTicketRedemption(device: UnlockedDevice, input: { 
   for (const { epochId, key } of ticket.epochKeys) secrets[epochSecretName(epochId)] = await seal(device.vaultKey, epochSecretName(epochId), key)
   const ecdhName = `${TICKET_ECDH_PREFIX}${invitation.ticketId}`
   secrets[ecdhName] = await seal(device.vaultKey, ecdhName, ticket.ticketEcdhPrivateKey)
-  const updated = saveDeviceVault({ ...record, secrets, displayName: invitation.displayName, role: invitation.role, credential, unit: { ...ticket.unit, currentEpoch: ticket.currentEpoch, epochs: ticket.epochKeys.map(entry => entry.epochId), joinedAt: new Date().toISOString() } }, storage)
   const unitKeys = new Map<string, CryptoKey>()
   for (const { epochId, key } of ticket.epochKeys) unitKeys.set(epochId, await importUnitKey(key, invitation.role === 'MASTER'))
-  return { ...device, record: updated, unitKeys, ticketEcdh: { ticketId: invitation.ticketId, privateKey: await importEcdhPrivate(ticket.ticketEcdhPrivateKey) } }
+  const privateKey = await importEcdhPrivate(ticket.ticketEcdhPrivateKey)
+  const updated = saveDeviceVault({ ...record, secrets, displayName: invitation.displayName, role: invitation.role, credential, unit: { ...ticket.unit, currentEpoch: ticket.currentEpoch, epochs: ticket.epochKeys.map(entry => entry.epochId), joinedAt: new Date().toISOString() } }, storage)
+  return { ...device, record: updated, unitKeys, ticketEcdh: { ticketId: invitation.ticketId, privateKey } }
 }
 
 // ---------- a cadet's phone (docs/adr/013-cadet-channels.md, mw-kmgi38.2) ----------
@@ -281,7 +292,8 @@ export type CadetDevice = { cadetId: string; displayName: string; unit: { unitId
 export type CadetVaultRecord = { version: 1; kind: 'CADET'; kdf: DeviceVaultRecord['kdf']; secrets: Record<string, SealedSecret>; createdAt: string }
 /** cadet is absent until the phone's redemption is accepted. */
 export type UnlockedCadetDevice = { record: CadetVaultRecord; cadet?: CadetDevice; vaultKey: CryptoKey }
-/** A cadet's redemption the network has not decided yet: resent byte for byte after a restart, never rebuilt. */
+/** Kept until the phone can build the transaction. A signed transaction is then resent byte for byte. */
+export type CadetJoinIntent = { ticketId: string; code: string; deviceLabel: string }
 export type CadetRedemptionInProgress = { ticketId: string; code: string; txid: string; hex: string; joinedAt: string }
 const CADET_CHECK = 'argus-cadet-phone'
 
@@ -293,11 +305,14 @@ export function loadCadetVault(storage: Pick<Storage, 'getItem'> = localStorage)
 }
 function saveCadetVault(record: CadetVaultRecord, storage: Storage2) { storage.setItem(CADET_VAULT_STORAGE_KEY, JSON.stringify(record)); return record }
 /** A fresh phone's empty cadet record, sealed under its passphrase; it holds a cadet only once a ticket is redeemed. */
-export async function createCadetVault(passphrase: string, storage: Storage2 = localStorage): Promise<UnlockedCadetDevice> {
+export async function createCadetVault(passphrase: string, storage: Storage2 = localStorage, joining?: CadetJoinIntent): Promise<UnlockedCadetDevice> {
   validatePassphrase(passphrase)
-  if (storage.getItem(DEVICE_VAULT_STORAGE_KEY) || storage.getItem(CADET_VAULT_STORAGE_KEY)) throw new Error('This device is already set up. Unlock it instead.')
+  requireUnregisteredDevice(storage)
   const salt = crypto.getRandomValues(new Uint8Array(16)), vaultKey = await deriveVaultKey(passphrase, salt)
-  const record = saveCadetVault({ version: 1, kind: 'CADET', kdf: { name: 'PBKDF2-SHA-256', iterations: KDF_ITERATIONS, salt: b64url(salt) }, secrets: { check: await seal(vaultKey, 'check', CADET_CHECK) }, createdAt: new Date().toISOString() }, storage)
+  const secrets: Record<string, SealedSecret> = { check: await seal(vaultKey, 'check', CADET_CHECK) }
+  if (joining) secrets.redeeming = await seal(vaultKey, 'redeeming', JSON.stringify(joining))
+  requireUnregisteredDevice(storage)
+  const record = saveCadetVault({ version: 1, kind: 'CADET', kdf: { name: 'PBKDF2-SHA-256', iterations: KDF_ITERATIONS, salt: b64url(salt) }, secrets, createdAt: new Date().toISOString() }, storage)
   return { record, vaultKey }
 }
 export async function unlockCadetDevice(record: CadetVaultRecord, passphrase: string): Promise<UnlockedCadetDevice> {
@@ -310,12 +325,12 @@ export async function unlockCadetDevice(record: CadetVaultRecord, passphrase: st
   const cadet = record.secrets.cadet ? JSON.parse(await unseal(vaultKey, 'cadet', record.secrets.cadet)) as CadetDevice : undefined
   return { record, ...(cadet ? { cadet } : {}), vaultKey }
 }
-export async function sealCadetRedemption(device: UnlockedCadetDevice, redemption: CadetRedemptionInProgress, storage: Storage2) {
+export async function sealCadetRedemption(device: UnlockedCadetDevice, redemption: CadetRedemptionInProgress | CadetJoinIntent, storage: Storage2) {
   device.record = saveCadetVault({ ...device.record, secrets: { ...device.record.secrets, redeeming: await seal(device.vaultKey, 'redeeming', JSON.stringify(redemption)) } }, storage)
 }
-export async function readCadetRedemption(device: UnlockedCadetDevice): Promise<CadetRedemptionInProgress | undefined> {
+export async function readCadetRedemption(device: UnlockedCadetDevice): Promise<CadetRedemptionInProgress | CadetJoinIntent | undefined> {
   const sealed = device.record.secrets.redeeming
-  return sealed ? JSON.parse(await unseal(device.vaultKey, 'redeeming', sealed)) as CadetRedemptionInProgress : undefined
+  return sealed ? JSON.parse(await unseal(device.vaultKey, 'redeeming', sealed)) as CadetRedemptionInProgress | CadetJoinIntent : undefined
 }
 export function forgetCadetRedemption(device: UnlockedCadetDevice, storage: Storage2) {
   const secrets = { ...device.record.secrets }; delete secrets.redeeming
@@ -401,7 +416,7 @@ async function openRecoveryFile(fileText: string, recoveryPassphrase: string): P
 export async function restoreFromRecoveryFile(input: { fileText: string; recoveryPassphrase: string; passphrase: string; displayName: string; walletWif?: string }, storage: Storage2 = localStorage) {
   const payload = await openRecoveryFile(input.fileText, input.recoveryPassphrase)
   validatePassphrase(input.passphrase); const displayName = validateDisplayName(input.displayName)
-  if (storage.getItem(DEVICE_VAULT_STORAGE_KEY)) throw new Error('This device is already set up. Erase it first to restore a unit here.')
+  requireUnregisteredDevice(storage)
   const authoritySigner = await importSigner(payload.authorityJwk, payload.unit.authorityIdentity)
   const salt = crypto.getRandomValues(new Uint8Array(16)), vaultKey = await deriveVaultKey(input.passphrase, salt), createdAt = new Date().toISOString()
   const signing = await newSigningKey(), ecdh = await newEcdhKey(), wallet = input.walletWif ? walletFromWif(input.walletWif) : newWalletWif()
@@ -409,8 +424,10 @@ export async function restoreFromRecoveryFile(input: { fileText: string; recover
   for (const [epoch, raw] of Object.entries(payload.unitKeys)) secrets[epochSecretName(epoch)] = await seal(vaultKey, epochSecretName(epoch), raw)
   const credential = await issueCredential(authoritySigner, { subjectPublicIdentity: signing.identity, role: 'MASTER', permissions: [...ROLE_PERMISSIONS.MASTER], issuedAt: createdAt })
   const record: DeviceVaultRecord = { version: 2, kdf: { name: 'PBKDF2-SHA-256', iterations: KDF_ITERATIONS, salt: b64url(salt) }, secrets, signingIdentity: signing.identity, ecdhPublicKey: ecdh.publicKey, walletAddress: wallet.address, displayName, role: 'MASTER', credential, unit: { ...payload.unit, currentEpoch: payload.currentEpoch, epochs: Object.keys(payload.unitKeys), joinedAt: createdAt }, admissions: [], recoveryPublicKey: payload.recoveryPublicKey, createdAt }
+  const device = await unlockDevice(record, input.passphrase)
+  requireUnregisteredDevice(storage)
   saveDeviceVault(record, storage)
-  return unlockDevice(record, input.passphrase)
+  return device
 }
 
 /** Deletes one IndexedDB database; resolves either way (a database another tab still holds open is deleted once that tab lets go). */
