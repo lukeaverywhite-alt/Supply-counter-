@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { KeyRound, Wallet } from 'lucide-react'
 import { Drawer } from '../../components/Drawer'
 import type { ArgusAppProjection } from '../../distributed/appIntegration'
-import type { ArgusRole } from '../../distributed/types'
+import { canCustomizeRole } from '../../auth/memberAccess'
+import { MemberAccessEditor } from './MemberAccessEditor'
+import type { ArgusRole, AuthorityCredential } from '../../distributed/types'
 import type { WalletBalance } from '../../chain/types'
 import { plural } from '../../plural'
 import { DEFAULT_MEMBER_TOP_UP_SATOSHIS, type UnitRuntime, type UnitStatus } from '../runtime'
@@ -30,6 +32,7 @@ export function MembersPanel({ runtime, projection, close, onProjection, notify 
   const record = runtime.device.record, status = runtime.status(), isMaster = record.role === 'MASTER' && !status.revoked, holdsAuthority = status.holdsAuthority
   const roleChoices = ROLE_CHOICES.filter(choice => choice.role !== 'MASTER' || holdsAuthority)
   const [revoking, setRevoking] = useState(''), [confirmRevoke, setConfirmRevoke] = useState(''), [changing, setChanging] = useState(''), [newRole, setNewRole] = useState<ArgusRole>('SUPPLY_OFFICER'), [working, setWorking] = useState('')
+  const [editing, setEditing] = useState<AuthorityCredential>()
   const revoke = async (publicIdentity: string) => {
     setWorking(publicIdentity)
     try {
@@ -62,8 +65,13 @@ export function MembersPanel({ runtime, projection, close, onProjection, notify 
                 <strong>{isYou ? `${member.displayName} (you)` : member.displayName}</strong> · {roleLabel(member.role)} · {member.status === 'INVITED' ? 'Invitation sent — waiting for their device' : member.status === 'ACTIVE' ? `since ${new Date(member.roleChangedAt ?? member.activatedAt ?? member.issuedAt).toLocaleDateString()}` : `access removed ${member.revokedAt ? new Date(member.revokedAt).toLocaleDateString() : ''}`}
                 {member.walletAddress && <><br /><small>Wallet <a href={explorer('address', member.walletAddress)} target="_blank" rel="noreferrer">{shortId(member.walletAddress)}</a></small></>}
               </p>
+              {manageable && editing?.subjectPublicIdentity === member.publicIdentity && (
+                <MemberAccessEditor name={member.displayName} credential={editing} runtime={runtime} close={() => setEditing(undefined)}
+                  onSaved={next => { onProjection(next); setEditing(undefined); notify(`Access saved for ${member.displayName}. Their device applies it at its next sync.`) }} />
+              )}
               {manageable && changing === member.publicIdentity && (
                 <div className="modal-actions">
+                  <p>Changing roles applies the new role’s default permissions.</p>
                   <select aria-label={`New role for ${member.displayName}`} value={newRole} onChange={event => setNewRole(event.target.value as ArgusRole)}>{roleChoices.filter(choice => choice.role !== member.role).map(choice => <option key={choice.role} value={choice.role}>{choice.label}</option>)}</select>
                   <button disabled={working === member.publicIdentity} onClick={() => void changeRole(member.publicIdentity, member.displayName)}>Change role</button>
                   <button onClick={() => setChanging('')}>Cancel</button>
@@ -76,10 +84,15 @@ export function MembersPanel({ runtime, projection, close, onProjection, notify 
                   <button onClick={() => setRevoking('')}>Cancel</button>
                 </div>
               )}
-              {manageable && changing !== member.publicIdentity && revoking !== member.publicIdentity && (
+              {manageable && editing?.subjectPublicIdentity !== member.publicIdentity && changing !== member.publicIdentity && revoking !== member.publicIdentity && (
                 <div className="modal-actions">
-                  <button className="secondary-button" onClick={() => { setChanging(member.publicIdentity); setRevoking(''); setNewRole(roleChoices.find(choice => choice.role !== member.role)!.role) }}>Change role…</button>
-                  <button className="secondary-button" onClick={() => { setRevoking(member.publicIdentity); setChanging(''); setConfirmRevoke('') }}>Remove access…</button>
+                  {canCustomizeRole(member.role) && <button className="secondary-button" onClick={() => {
+                    const credential = runtime.authorization.credentialById(member.credentialId)
+                    if (!credential) { notify('Sync this device to load the person’s current access.'); return }
+                    setEditing(credential); setChanging(''); setRevoking('')
+                  }}>Edit access</button>}
+                  <button className="secondary-button" onClick={() => { setEditing(undefined); setChanging(member.publicIdentity); setRevoking(''); setNewRole(roleChoices.find(choice => choice.role !== member.role)!.role) }}>Change role…</button>
+                  <button className="secondary-button" onClick={() => { setEditing(undefined); setRevoking(member.publicIdentity); setChanging(''); setConfirmRevoke('') }}>Remove access…</button>
                 </div>
               )}
             </li>

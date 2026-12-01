@@ -1,5 +1,5 @@
 import { Transaction } from '@bsv/sdk'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { unitAnchorAddress } from '../blockchain/anchor'
 import { decodeArgusRecords } from '../chain/codec'
 import { FakeChain } from '../chain/fakeChain'
@@ -19,7 +19,7 @@ import { serializeEnvelope, sealEnvelope } from './envelope'
 import { MemoryLedgerStore } from './ledgerStore'
 import { UnitRuntime } from './runtime'
 import { TICKET_REFUSALS, TicketRefusal, readTicket, redeemTicket, resumeTicketRedemption } from './ticketRedemption'
-import { createJoiningDevice, createMasterDevice, type UnlockedDevice } from './vault'
+import { createJoiningDevice, createMasterDevice, sealRedemption, type UnlockedDevice } from './vault'
 
 const PT_SHORTS = GENESIS_CATALOG.find(item => item.name === 'PT Shorts')!.catalogId
 const storage = () => { const values = new Map<string, string>(); return { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => { values.set(key, value) }, removeItem: (key: string) => { values.delete(key) } } }
@@ -151,6 +151,56 @@ describe('redeeming an admission ticket on a fresh device (ADR 012)', { timeout:
     expect(late.device.record.unit).toBeUndefined()
     expect(Object.keys(late.device.record.secrets).sort()).toEqual(['ecdh', 'signing', 'wallet'])
     expect(await late.options.walletStore.load(late.device.record.walletAddress).then(state => state?.pending ?? [])).toEqual([])
+  })
+
+  it('preserves a signed staff registration past expiry while its accepted transaction is missing from the index', async () => {
+    const ticket = await issue(master, 'Pat Pending', 'SUPPLY_ASSISTANT', chain)
+    const { device, options } = await freshDevice(chain)
+    chain.failNextBroadcasts('ambiguousButAccepted')
+    const pending = await redeemTicket(device, ticket.code, options)
+    expect(pending.status).toBe('PENDING')
+    const afterExpiry = { ...options, now: () => new Date(Date.parse(ticket.expiresAt) + 1) }
+    const history = vi.spyOn(chain, 'unconfirmedHistory').mockResolvedValue([])
+    const sends = chain.requestCount.broadcast
+    try {
+      await expect(resumeTicketRedemption(device, afterExpiry)).rejects.toThrow(/waiting for confirmation/i)
+      expect(chain.requestCount.broadcast).toBe(sends)
+    } finally { history.mockRestore() }
+    expect(await resumeTicketRedemption(device, afterExpiry)).toMatchObject({ status: 'ACTIVE', txid: pending.txid })
+  })
+
+  it('waits for a conflict to be indexed and recognizes this phone’s already accepted redemption', async () => {
+    const ticket = await issue(master, 'Lee Reconnect', 'SUPPLY_ASSISTANT', chain)
+    const { device, options } = await freshDevice(chain)
+    chain.failNextBroadcasts('conflict')
+    const waiting = await redeemTicket(device, ticket.code, options)
+    expect(waiting.status).toBe('PENDING')
+    expect(device.record.unit).toBeUndefined()
+    chain.failNextBroadcasts('ambiguousButAccepted')
+    expect(await resumeTicketRedemption(device, options)).toMatchObject({ status: 'PENDING', txid: waiting.txid })
+    chain.failNextBroadcasts('conflict')
+    expect(await resumeTicketRedemption(device, options)).toMatchObject({ status: 'ACTIVE', txid: waiting.txid, device: { record: { role: 'SUPPLY_ASSISTANT' } } })
+    expect(chain.spenderOf(ticket.funding.txid, ticket.funding.vout)).toBe(waiting.txid)
+  })
+
+  it('finishes a saved registration after the browser loses the separate wallet cache', async () => {
+    const ticket = await issue(master, 'Ari Resume', 'SUPPLY_OFFICER', chain)
+    const { device, options } = await freshDevice(chain)
+    chain.failNextBroadcasts('ambiguous')
+    const waiting = await redeemTicket(device, ticket.code, options)
+    expect(waiting.status).toBe('PENDING')
+    const restarted = { ...options, walletStore: new MemoryWalletStateStore() }
+    expect(await resumeTicketRedemption(device, restarted)).toMatchObject({ status: 'ACTIVE', txid: waiting.txid, device: { record: { role: 'SUPPLY_OFFICER' } } })
+    expect(chain.spenderOf(ticket.funding.txid, ticket.funding.vout)).toBe(waiting.txid)
+  })
+
+  it('recovers an accepted transaction from an older registration record containing only its ID', async () => {
+    const ticket = await issue(master, 'Sam Legacy', 'INSTRUCTOR', chain)
+    const { device, options } = await freshDevice(chain)
+    chain.failNextBroadcasts('ambiguousButAccepted')
+    const waiting = await redeemTicket(device, ticket.code, options)
+    await sealRedemption(device, { ticketId: ticket.ticketId, code: ticket.code, txid: waiting.txid }, options.storage)
+    expect(await resumeTicketRedemption(device, { ...options, walletStore: new MemoryWalletStateStore() })).toMatchObject({ status: 'ACTIVE', txid: waiting.txid, device: { record: { role: 'INSTRUCTOR' } } })
   })
 
   it('refuses a cancelled ticket', async () => {

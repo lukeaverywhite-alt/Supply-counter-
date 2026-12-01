@@ -119,6 +119,17 @@ describe('Dashboard command center', () => {
     expect(navigate).toHaveBeenLastCalledWith({ tab: 'calendar' })
   })
 
+  it('shows only the quick actions this member may take', async () => {
+    const { projection } = await setup()
+    const view = renderDashboard(projection, { can: permission => permission === 'inventory.return' })
+    expect(within(screen.getByRole('region', { name: 'Quick actions' })).getAllByRole('button')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: /^RETURN/ })).toBeInTheDocument()
+    view.unmount()
+    renderDashboard(projection, { can: () => false })
+    expect(screen.queryByRole('region', { name: 'Quick actions' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Set up your unit' })).toBeNull()
+  })
+
   it('makes ISSUE, RETURN and COUNT one tap away', async () => {
     const { projection } = await setup()
     const { onQuickAction } = renderDashboard(projection)

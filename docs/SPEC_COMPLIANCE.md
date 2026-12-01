@@ -50,6 +50,7 @@ say exactly what is missing and why. Decisions the unit owner made that shape th
 
 ### §4 Roles and permissions
 * Master, Instructor, Supply Officer, Supply Assistant with permission sets defined once in `ROLE_PERMISSIONS`; the UI checks the person's signed credential, not scattered role checks (`App.tsx` `can()`).
+* Masters can edit twelve individual staff permissions in Command Center → Members & access. Role defaults can be restored. A version 2 signed credential preserves intentional restrictions across sync and upgrades. An Instructor’s ability to issue staff tickets can also be turned off individually. Staff share unit records and Master authority stays with Masters.
 * Role changes are one signed `ROLE_CHANGED` event; the person's own device adopts the new role on its next sync.
 * Activity (audit) is hidden from people without `audit.read`.
 * Partial: readiness weights and the Count Due interval are per-device preferences, not unit-wide settings set by the Master. There are no separate `alerts.read` / `alerts.manage` permissions; everyone sees alerts, and acknowledgement is per device.

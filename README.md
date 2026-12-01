@@ -15,6 +15,11 @@ Open the link on the phone you use for supply. If it opens inside the GitHub app
 
 Open **ARGUS** from the new icon. If this is your first sign-in for an existing unit, choose **I have a ticket** and use the ticket your unit issued to you.
 
+Tap **Join unit** once. If you see **Finishing joining**, ARGUS has saved your registration and will retry when the connection returns. If you close it, reopen ARGUS the same way on that phone and enter your passphrase. Staff tickets open the supply dashboard and cadet tickets open **My gear**.
+
+**For the Master:** Open **Command Center → Members & access**, find the staff member and tap **Edit access**. Check what they can do, then tap **Save access**. The change applies on their device at its next sync. **Use role defaults** restores their standard permissions when you save. Cadet phones open only their own gear and notices.
+
+
 This repository currently contains the first functional front-end prototype. It uses fictional demonstration records only; no uploaded roster names or unverified inventory quantities are included.
 
 ## What it does now
@@ -32,7 +37,7 @@ This repository currently contains the first functional front-end prototype. It 
 
 A cadet can have a phone of their own that shows **what they have and what they still need**, and nothing else. Try it with [the cadets demo](docs/demo-argus-cadets.md); the design is [ADR 013](docs/adr/013-cadet-channels.md).
 
-- **How a cadet joins.** Staff (a Master, Instructor or Supply Officer) open the cadet in **Cadets** and tap **Make phone ticket**. The cadet's phone joins with that one-use ticket (**I have a ticket**) and opens on **My gear**: **Have**, **Still needed**, and **Notices**. A cadet is never a member of the unit.
+- **How a cadet joins.** Staff with cadet phone access open the cadet in **Cadets** and tap **Make phone ticket**. The cadet's phone joins with that one-use ticket (**I have a ticket**) and opens on **My gear**: **Have**, **Still needed**, and **Notices**. A cadet is never a member of the unit.
 - **What a cadet phone holds.** Only the keys to that one cadet's own small sealed record (a channel of their own), the cadet's ID and name, and the phone's own device keys. It reads one address, its own channel, when the app opens, when the tab comes back and every 25 minutes (and at once on **Refresh**).
 - **What a cadet phone cannot read.** The unit's log, any other cadet's record, any member, any count, any stock: it holds no unit key, so there is nothing to read them with. Losing a cadet's phone exposes that one cadet's record and notices; **Leave this unit** erases it from the phone, and a replaced phone gets a new channel (the code exists; a button for it is not on a screen yet).
 - **Where notices go.** Staff with the notices permission send a notice to **all cadets** (**More**, **Notices**) or a note to one cadet (**Message this cadet** in the cadet's drawer). Each reaches a cadet as a sealed record in that cadet's own channel, so one cadet's note is unreadable to every other phone. Staff publish up to 25 records to a transaction, so a notice to 250 cadets is 10 transactions.

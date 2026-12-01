@@ -1,16 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { CadetApp } from '../../cadet/CadetApp'
 import { UnitRuntime, type UnitRuntimeOptions } from '../runtime'
 import { TicketCodeError } from '../../identity/ticketCode'
 import { readCadetTicket, redeemCadetTicket, resumeCadetRedemption, type OpenedCadetTicket } from '../cadetTicket'
 import { TicketRefusal, readTicket, redeemTicket, resumeTicketRedemption, type OpenedTicket } from '../ticketRedemption'
 import { ticketCodeFromQrImage } from '../ticketQr'
-import { CADET_VAULT_STORAGE_KEY, createJoiningDevice, createMasterDevice, forgetDevice, loadCadetVault, loadDeviceVault, readRedemption, restoreFromRecoveryFile, unlockCadetDevice, unlockDevice, type CadetVaultRecord, type DeviceVaultRecord, type UnlockedCadetDevice, type UnlockedDevice } from '../vault'
+import { CADET_VAULT_STORAGE_KEY, DEVICE_VAULT_STORAGE_KEY, createJoiningDevice, createMasterDevice, forgetDevice, forgetRedemption, sealRedemption, loadCadetVault, loadDeviceVault, readCadetRedemption, readRedemption, restoreFromRecoveryFile, unlockCadetDevice, unlockDevice, validatePassphrase, type CadetVaultRecord, type DeviceVaultRecord, type UnlockedCadetDevice, type UnlockedDevice } from '../vault'
 import type { ChainApi } from '../../chain/types'
 import { plainChainError, roleLabel } from './labels'
 import './unit-gate.css'
 
-type Step = { kind: 'welcome' } | { kind: 'create' } | { kind: 'ticket' } | { kind: 'restore' } | { kind: 'unlock'; record: DeviceVaultRecord } | { kind: 'pending'; device: UnlockedDevice } | { kind: 'opening' } | { kind: 'ready'; runtime: UnitRuntime } | { kind: 'cadetUnlock'; record: CadetVaultRecord } | { kind: 'cadet'; device: UnlockedCadetDevice }
+type Step = { kind: 'welcome' } | { kind: 'create' } | { kind: 'ticket'; device?: UnlockedDevice } | { kind: 'restore' } | { kind: 'unlock'; record: DeviceVaultRecord } | { kind: 'pending'; device: UnlockedDevice } | { kind: 'opening' } | { kind: 'ready'; runtime: UnitRuntime } | { kind: 'cadetPending'; device: UnlockedCadetDevice } | { kind: 'cadetUnlock'; record: CadetVaultRecord } | { kind: 'cadet'; device: UnlockedCadetDevice }
 
 /** What a typed or scanned ticket code turned out to be: a person's ticket for the unit, or a cadet's ticket for their own gear. */
 type GateTicket = OpenedTicket | OpenedCadetTicket
@@ -35,7 +35,10 @@ export function UnitGate({ children, runtimeOptions, storage = localStorage }: U
   })
   const [error, setError] = useState('')
   const open = async (device: UnlockedDevice) => {
-    if (device.record.role === 'PENDING' || !device.record.unit) { setStep({ kind: 'pending', device }); return }
+    if (device.record.role === 'PENDING' || !device.record.unit) {
+      setStep({ kind: await readRedemption(device) ? 'pending' : 'ticket', device })
+      return
+    }
     setStep({ kind: 'opening' })
     try {
       const runtime = await UnitRuntime.open(device, { ...runtimeOptions, storage: runtimeOptions?.storage ?? storage })
@@ -47,7 +50,12 @@ export function UnitGate({ children, runtimeOptions, storage = localStorage }: U
     }
   }
   useEffect(() => () => { if (step.kind === 'ready') step.runtime.stop() }, [step])
-  const lock = () => { if (step.kind === 'ready') step.runtime.stop(); const record = loadDeviceVault(storage); setStep(record ? { kind: 'unlock', record } : { kind: 'welcome' }) }
+  const lock = () => {
+    if (step.kind === 'ready') step.runtime.stop()
+    setError('')
+    const staff = loadDeviceVault(storage), cadet = loadCadetVault(storage)
+    setStep(staff ? { kind: 'unlock', record: staff } : cadet ? { kind: 'cadetUnlock', record: cadet } : { kind: 'welcome' })
+  }
 
   if (step.kind === 'ready') return <>{children(step.runtime, lock)}</>
   if (step.kind === 'cadet') return <CadetApp device={step.device} storage={storage} {...(runtimeOptions?.api ? { api: runtimeOptions.api } : {})} onLeave={async () => { await forgetDevice(storage); setError(''); setStep({ kind: 'welcome' }) }} />
@@ -56,45 +64,77 @@ export function UnitGate({ children, runtimeOptions, storage = localStorage }: U
   const readOptions = runtimeOptions?.api ? { api: runtimeOptions.api } : {}
   /** Redeems an opened ticket on `device` (a fresh one is made when none is given): in and open when the network accepts it, waiting when it has not answered. */
   const joinWith = async (opened: OpenedTicket, passphrase: string, existing?: UnlockedDevice) => {
-    const device = existing ?? await createJoiningDevice({ passphrase, displayName: opened.displayName }, storage)
+    const device = existing ?? await createJoiningDevice({ passphrase, displayName: opened.displayName, joining: { ticketId: opened.ticketId, code: opened.code } }, storage)
+    if (existing) await sealRedemption(existing, { ticketId: opened.ticketId, code: opened.code }, storage)
     try {
       const result = await redeemTicket(device, opened, openOptions)
       if (result.status === 'PENDING') setStep({ kind: 'pending', device: result.device }); else await open(result.device)
     } catch (cause) {
-      // A redemption the network has not decided is kept (the device resumes it); a device that made nothing of the ticket is not kept.
-      if (await readRedemption(device)) { setStep({ kind: 'pending', device }); return }
-      if (!existing) await forgetDevice(storage)
+      const saved = await readRedemption(device)
+      if (cause instanceof TicketRefusal && cause.endsRegistration(Boolean(saved?.txid))) {
+        forgetRedemption(device, storage)
+      } else if (saved) {
+        setError(pendingProblem(cause))
+        setStep({ kind: 'pending', device })
+        return
+      }
+      if (!existing) storage.removeItem(DEVICE_VAULT_STORAGE_KEY)
       throw cause
     }
   }
-  /** A cadet's ticket: the phone makes its own record under the passphrase and redeems; in cadet mode when the network accepts, waiting (unlock to try again) when it has not answered. */
+  /** An interrupted cadet registration resumes from the same encrypted record after unlock. */
   const joinCadet = async (opened: OpenedCadetTicket, passphrase: string) => {
     try {
       const result = await redeemCadetTicket(opened, { passphrase }, { ...readOptions, storage })
-      if (result.status === 'ACTIVE') { setStep({ kind: 'cadet', device: result.device }); return }
+      setStep(result.status === 'ACTIVE' ? { kind: 'cadet', device: result.device } : { kind: 'cadetPending', device: result.device })
     } catch (cause) {
-      if (!loadCadetVault(storage)) throw cause
+      const record = loadCadetVault(storage)
+      if (!record?.secrets.redeeming) throw cause
+      const device = await unlockCadetDevice(record, passphrase)
+      setError(pendingProblem(cause))
+      setStep({ kind: 'cadetPending', device })
     }
-    setError('Your ticket was accepted on this phone, but the network has not confirmed it yet. Enter your passphrase to try again.')
-    setStep({ kind: 'cadetUnlock', record: loadCadetVault(storage)! })
   }
   if (step.kind === 'welcome') return <Welcome choose={kind => { setError(''); setStep({ kind }) }} />
   if (step.kind === 'restore') return <Restore back={() => setStep({ kind: 'welcome' })} submit={async input => open(await restoreFromRecoveryFile(input, storage))} />
   if (step.kind === 'create') return <CreateUnit back={() => setStep({ kind: 'welcome' })} submit={async input => open(await createMasterDevice({ passphrase: input.passphrase, displayName: input.displayName, unitName: input.unitName }, storage))} />
-  if (step.kind === 'ticket') return <TicketEntry newDevice back={() => setStep({ kind: 'welcome' })} check={checkTicket(readOptions)} join={(opened, passphrase) => isCadetTicket(opened) ? joinCadet(opened, passphrase) : joinWith(opened, passphrase)} />
-  if (step.kind === 'pending') return <Pending device={step.device} check={code => readTicket(code, readOptions)} join={opened => joinWith(opened, '', step.device)} resume={async () => {
-    const result = await resumeTicketRedemption(step.device, openOptions)
-    if (result?.status === 'ACTIVE') await open(result.device); else if (result) setStep({ kind: 'pending', device: result.device })
-  }} lock={lock} />
+  if (step.kind === 'ticket') {
+    if (step.device) {
+      const device = step.device
+      return <TicketEntry newDevice={false} initialError={error} back={lock} backLabel="Lock" check={code => readTicket(code, readOptions)} join={opened => joinWith(opened, '', device)} />
+    }
+    return <TicketEntry newDevice initialError={error} back={() => setStep({ kind: 'welcome' })} check={checkTicket(readOptions)} join={(opened, passphrase) => isCadetTicket(opened) ? joinCadet(opened, passphrase) : joinWith(opened, passphrase)} />
+  }
+  if (step.kind === 'pending') return <Pending walletAddress={step.device.record.walletAddress} initialError={error} lock={lock} resume={async () => {
+    try {
+      const result = await resumeTicketRedemption(step.device, openOptions)
+      if (result?.status === 'ACTIVE') { setError(''); await open(result.device); return }
+      if (result) return
+    } catch (cause) {
+      if (await readRedemption(step.device)) throw cause
+      setError(ticketProblem(cause, 'Choose another ticket.'))
+    }
+    setStep({ kind: 'ticket', device: step.device })
+  }} />
+  if (step.kind === 'cadetPending') return <Pending initialError={error} lock={lock} resume={async () => {
+    try {
+      const result = await resumeCadetRedemption(step.device, { ...readOptions, storage })
+      if (result?.status === 'ACTIVE') { setError(''); setStep({ kind: 'cadet', device: result.device }); return }
+      if (result) return
+    } catch (cause) {
+      if (await readCadetRedemption(step.device)) throw cause
+      setError(ticketProblem(cause, 'Choose another ticket.'))
+    }
+    storage.removeItem(CADET_VAULT_STORAGE_KEY)
+    setStep({ kind: 'ticket' })
+  }} />
   if (step.kind === 'cadetUnlock') return <Unlock record={step.record} initialError={error} unlock={async passphrase => {
     setError('')
     const device = await unlockCadetDevice(step.record, passphrase)
     if (device.cadet) { setStep({ kind: 'cadet', device }); return }
-    // The phone was joining when it last closed: send the same redemption again.
-    const result = await resumeCadetRedemption({ passphrase }, { ...readOptions, storage })
-    if (!result) { storage.removeItem(CADET_VAULT_STORAGE_KEY); setStep({ kind: 'welcome' }); return }
-    if (result.status !== 'ACTIVE') throw new Error('The network has not confirmed your ticket yet. Try again in a moment.')
-    setStep({ kind: 'cadet', device: result.device })
+    if (await readCadetRedemption(device)) { setStep({ kind: 'cadetPending', device }); return }
+    storage.removeItem(CADET_VAULT_STORAGE_KEY)
+    setStep({ kind: 'ticket' })
   }} reset={() => { void forgetDevice(storage).then(() => setStep({ kind: 'welcome' })) }} />
   return <Unlock record={step.record} initialError={error} unlock={async passphrase => { setError(''); await open(await unlockDevice(step.record, passphrase)) }} reset={() => { void forgetDevice(storage).then(() => setStep({ kind: 'welcome' })) }} />
 }
@@ -203,23 +243,34 @@ function ticketProblem(cause: unknown, fallback: string) {
  * Scan or type a ticket, see who it is for, and join. `newDevice`: this device has no keys yet, so it also asks for a passphrase
  * and makes its keys only once the ticket has been checked and is about to be used.
  */
-function TicketEntry<T extends GateTicket>({ newDevice, back, backLabel = 'Back', check, join }: { newDevice: boolean; back: () => void; backLabel?: string; check: (code: string) => Promise<T>; join: (opened: T, passphrase: string) => Promise<void> }) {
-  const [code, setCode] = useState(''), [opened, setOpened] = useState<T>(), [passphrase, setPassphrase] = useState(''), [confirm, setConfirm] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false)
-  const checkCode = async (text: string) => {
+function TicketEntry<T extends GateTicket>({ newDevice, back, backLabel = 'Back', initialError = '', check, join }: { newDevice: boolean; back: () => void; backLabel?: string; initialError?: string; check: (code: string) => Promise<T>; join: (opened: T, passphrase: string) => Promise<void> }) {
+  const [code, setCode] = useState(''), [opened, setOpened] = useState<T>(), [passphrase, setPassphrase] = useState(''), [confirm, setConfirm] = useState(''), [error, setError] = useState(initialError), [busy, setBusy] = useState(false)
+  const inFlight = useRef(false)
+  const checkCode = async (file?: File) => {
+    if (inFlight.current) return
+    inFlight.current = true
     setBusy(true); setError(''); setOpened(undefined)
-    try { setOpened(await check(text)) } catch (cause) { setError(ticketProblem(cause, 'This ticket could not be checked.')) } finally { setBusy(false) }
-  }
-  const scan = (file: File | undefined) => {
-    if (!file) return
-    setError(''); setOpened(undefined)
-    void ticketCodeFromQrImage(file).then(text => { setCode(text); return checkCode(text) }, cause => setError(cause instanceof Error ? cause.message : 'That QR image could not be read.'))
+    try {
+      const text = file ? await ticketCodeFromQrImage(file) : code
+      if (file) setCode(text)
+      setOpened(await check(text))
+    } catch (cause) { setError(ticketProblem(cause, 'This ticket could not be checked.')) }
+    finally { inFlight.current = false; setBusy(false) }
   }
   const onSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
-    if (!opened) { await checkCode(code); return }
+    if (inFlight.current) return
+    if (!opened) { await checkCode(); return }
     if (newDevice && passphrase !== confirm) { setError('The passphrases do not match.'); return }
+    if (newDevice) {
+      try { validatePassphrase(passphrase) } catch (cause) { setError(ticketProblem(cause, 'Choose a new passphrase.')); return }
+    }
+    inFlight.current = true
     setBusy(true); setError('')
-    try { await join(opened, passphrase) } catch (cause) { setError(ticketProblem(cause, 'This ticket could not be used.')); setOpened(undefined); setBusy(false) }
+    try { await join(opened, passphrase) } catch (cause) {
+      setError(ticketProblem(cause, 'This ticket could not be used.'))
+      if (cause instanceof TicketRefusal) setOpened(undefined)
+    } finally { inFlight.current = false; setBusy(false) }
   }
   return (
     <main className="loading-state unit-gate" aria-live="polite">
@@ -227,8 +278,8 @@ function TicketEntry<T extends GateTicket>({ newDevice, back, backLabel = 'Back'
       <form className="modal" aria-label="I have a ticket" onSubmit={onSubmit}>
         <h2>I have a ticket</h2>
         <p>Your Master or Instructor made you a ticket. Scan its QR, or type its code (capitals, spaces and dashes do not matter). It works once.</p>
-        <label className="field">TICKET CODE<input aria-label="Ticket code" value={code} onChange={event => { setCode(event.target.value); setOpened(undefined); setError('') }} autoComplete="off" autoCapitalize="characters" spellCheck={false} required placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" /></label>
-        <label className="field">OR A PICTURE OF ITS QR<input type="file" accept="image/*" capture="environment" aria-label="Ticket QR image" onChange={event => { scan(event.target.files?.[0]); event.target.value = '' }} /><small>Your phone may offer its camera or photo library. The picture never leaves this device.</small></label>
+        <label className="field">TICKET CODE<input aria-label="Ticket code" disabled={busy} value={code} onChange={event => { setCode(event.target.value); setOpened(undefined); setError('') }} autoComplete="off" autoCapitalize="characters" spellCheck={false} required placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-XXXXX" /></label>
+        <label className="field">OR A PICTURE OF ITS QR<input type="file" accept="image/*" capture="environment" aria-label="Ticket QR image" disabled={busy} onChange={event => { const file = event.target.files?.[0]; if (file) void checkCode(file); event.target.value = '' }} /><small>Your phone may offer its camera or photo library. The picture never leaves this device.</small></label>
         {opened && isCadetTicket(opened) && (
           <div className="validation" role="status">
             <strong>Cadet ticket for {opened.displayName}</strong>
@@ -257,32 +308,53 @@ function TicketEntry<T extends GateTicket>({ newDevice, back, backLabel = 'Back'
   )
 }
 
-/** A device that has keys but no unit yet: it is finishing a ticket the network has not answered, or has not been given one. */
-function Pending({ device, check, join, resume, lock }: { device: UnlockedDevice; check: (code: string) => Promise<OpenedTicket>; join: (opened: OpenedTicket) => Promise<void>; resume: () => Promise<void>; lock: () => void }) {
-  const [waiting, setWaiting] = useState<boolean>(), [error, setError] = useState(''), [busy, setBusy] = useState(false), [again, setAgain] = useState(false)
-  useEffect(() => { let active = true; void readRedemption(device).then(found => { if (active) setWaiting(Boolean(found)) }); return () => { active = false } }, [device])
-  if (waiting === undefined) return <main className="loading-state unit-gate" aria-live="polite"><GateBanner /><div className="modal"><h2>Checking your ticket…</h2></div></main>
-  if (!waiting) return <TicketEntry newDevice={false} back={lock} backLabel="Lock" check={check} join={opened => join(opened)} />
-  const retry = async () => {
-    setBusy(true); setError(''); setAgain(false)
-    try { await resume(); setAgain(true) } catch (cause) { setError(ticketProblem(cause, 'This ticket could not be finished.')) } finally { setBusy(false) }
+function pendingProblem(cause: unknown) {
+  if (cause instanceof TicketRefusal && cause.reason === 'NOT_ON_NETWORK') {
+    return 'The network has not shown the unit’s ticket record yet. ARGUS will check again automatically.'
   }
-  return (
-    <main className="loading-state unit-gate" aria-live="polite">
-      <GateBanner />
-      <div className="modal">
-        <h2>Finishing joining</h2>
-        <p>Your ticket was accepted on this device, but the network has not confirmed it yet. This usually means no connection. Nothing is lost: try again when you are online.</p>
-        {again && <div className="validation" role="status">Still waiting for the network. Try again in a moment.</div>}
-        {error && <div className="workflow-error" role="alert">{error}</div>}
-        <div className="modal-actions">
-          <button type="button" onClick={lock}>Lock</button>
-          <button className="primary-button" type="button" disabled={busy} onClick={() => void retry()}>{busy ? 'Trying…' : 'Try again'}</button>
-        </div>
-        <p className="safe-note">This device&apos;s testnet wallet: <code>{device.record.walletAddress}</code></p>
+  return ticketProblem(cause, 'The registration could not be confirmed yet.')
+}
+
+/** Only one retry may touch this device's saved redemption at a time, including on mobile foreground/reconnect. */
+function Pending({ initialError, resume, lock, walletAddress }: { walletAddress?: string; initialError: string; resume: () => Promise<void>; lock: () => void }) {
+  const [error, setError] = useState(initialError), [busy, setBusy] = useState(false), [again, setAgain] = useState(false)
+  const running = useRef(false)
+  const retry = useCallback(async () => {
+    if (running.current) return
+    running.current = true
+    setBusy(true); setError(''); setAgain(false)
+    try { await resume(); setAgain(true) } catch (cause) {
+      setError(pendingProblem(cause))
+    } finally { running.current = false; setBusy(false) }
+  }, [resume])
+
+  useEffect(() => {
+    const check = () => { if (!document.hidden && navigator.onLine !== false) void retry() }
+    const soon = window.setTimeout(check, 2_000)
+    const interval = window.setInterval(check, 20_000)
+    window.addEventListener('online', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.clearTimeout(soon); window.clearInterval(interval)
+      window.removeEventListener('online', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [retry])
+
+  return <main className="loading-state unit-gate" aria-live="polite">
+    <GateBanner />
+    <div className="modal">
+      <h2>Finishing joining</h2>
+      <p>Your ticket is saved on this device. ARGUS will open your account when the network confirms your registration. If you close the app, unlock it here to continue.</p>
+      {again && <div className="validation" role="status">Waiting for confirmation. ARGUS will check again automatically.</div>}
+      {error && <div className="workflow-error" role="alert">{error}</div>}
+      <div className="modal-actions">
+        <button type="button" onClick={lock} disabled={busy}>Lock</button>
+        <button className="primary-button" type="button" disabled={busy} onClick={() => void retry()}>{busy ? 'Trying…' : 'Try again'}</button>
       </div>
-    </main>
-  )
+      {walletAddress && <p className="safe-note">This device&apos;s testnet wallet: <code>{walletAddress}</code></p>}
+    </div>
+  </main>
 }
 
 function Restore({ back, submit }: { back: () => void; submit: (input: { fileText: string; recoveryPassphrase: string; passphrase: string; displayName: string }) => Promise<void> }) {

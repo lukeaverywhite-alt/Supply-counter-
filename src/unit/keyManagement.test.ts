@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { ROLE_PERMISSIONS } from '../auth/authorization'
 import { FakeChain } from '../chain/fakeChain'
 import { MemoryWalletStateStore } from '../chain/walletStore'
 import { GENESIS_CATALOG } from '../stage3/domain'
@@ -32,6 +33,66 @@ async function unit() {
 const syncAll = async (chain: FakeChain, ...devices: Device[]) => { for (const device of devices) await device.runtime.syncNow(); chain.mine(); for (const device of devices) await device.runtime.syncNow() }
 
 describe('unit key management over a (fake) BSV testnet chain', { timeout: 180_000 }, () => {
+  it('applies individual access on every replica, preserves earlier work, and restores role defaults', async () => {
+    const { chain, a, b, c } = await unit()
+    const id = c.runtime.device.record.signingIdentity, original = c.runtime.device.record.credential!
+    const defaults = ROLE_PERMISSIONS.SUPPLY_ASSISTANT
+    const selected = [...defaults.filter(permission => permission !== 'inventory.count'), 'inventory.create' as const]
+    await c.runtime.controller.createCountSession({ sessionId: 'allowed-before', scope: 'Shelf C' })
+    await syncAll(chain, c, a, b)
+    await expect(b.runtime.changeMemberAccess(id, original.credentialId, selected)).rejects.toThrow(/Only a unit Master/)
+    await expect(a.runtime.changeMemberAccess(id, original.credentialId, [...selected, 'users.authorize'])).rejects.toThrow(/available staff permissions/)
+    await a.runtime.changeMemberAccess(id, original.credentialId, selected)
+    await expect(a.runtime.changeMemberAccess(id, original.credentialId, defaults)).rejects.toThrow(/access changed/)
+    // A disconnected device can enter a count until it learns the change. Other replicas must discard it.
+    await c.runtime.controller.createCountSession({ sessionId: 'offline-after', scope: 'Shelf C' })
+    await syncAll(chain, c, a, b)
+    const custom = c.runtime.device.record.credential!
+    expect(custom).toMatchObject({ role: 'SUPPLY_ASSISTANT', credentialVersion: 2 })
+    expect(custom.permissions).toEqual([...selected].sort())
+    await expect(c.runtime.controller.createCountSession({ sessionId: 'blocked', scope: 'Shelf C' })).rejects.toThrow(/inventory.count/)
+    await c.runtime.controller.addCatalogSizes(PT_SHORTS, ['L'])
+    await syncAll(chain, c, a, b)
+    for (const device of [a, b, c]) {
+      const view = await device.runtime.controller.project()
+      expect(view.countSessions.map(session => session.sessionId)).toEqual(['allowed-before'])
+      expect(await sizesOf(device, PT_SHORTS)).toContain('L')
+    }
+    const reopened = await open(c.runtime.device, chain, c.store)
+    await reopened.runtime.syncNow()
+    expect(reopened.runtime.device.record.credential).toEqual(custom)
+    expect(b.runtime.device.record.credential?.permissions).toEqual([...ROLE_PERMISSIONS.SUPPLY_OFFICER].sort())
+    await a.runtime.changeMemberAccess(id, custom.credentialId, defaults)
+    await syncAll(chain, a, c, b)
+    expect(c.runtime.device.record.credential?.permissions).toEqual([...defaults].sort())
+    expect(c.runtime.device.record.credential?.credentialVersion).toBe(1)
+    await c.runtime.controller.createCountSession({ sessionId: 'restored', scope: 'Shelf C' })
+    await expect(c.runtime.controller.addCatalogSizes(GOLD_SHIRT, ['L'])).rejects.toThrow(/inventory.create/)
+  })
+
+  it('allows a delegated Master to customize an Instructor who can still admit new staff, and switch off further invitations', async () => {
+    const { chain, a, b, c } = await unit()
+    const instructor = b.runtime.device.record.signingIdentity
+    await a.runtime.changeRole(instructor, 'INSTRUCTOR')
+    await a.runtime.changeRole(c.runtime.device.record.signingIdentity, 'MASTER')
+    await syncAll(chain, a, b, c)
+    const permissions = ROLE_PERMISSIONS.INSTRUCTOR.filter(permission => permission !== 'inventory.issue')
+    await c.runtime.changeMemberAccess(instructor, b.runtime.device.record.credential!.credentialId, permissions)
+    await syncAll(chain, c, a, b)
+    chain.fund(b.runtime.device.record.walletAddress, 40_000, { confirmed: true })
+    const admitted = await join(b.runtime, chain, 'New assistant', 'SUPPLY_ASSISTANT')
+    await syncAll(chain, b, a, admitted)
+    expect((await a.runtime.controller.project()).members.find(member => member.displayName === 'New assistant')?.status).toBe('ACTIVE')
+    const pending = await b.runtime.issueTicket('Future assistant', 'SUPPLY_ASSISTANT')
+    await syncAll(chain, b, a, c)
+    await c.runtime.changeMemberAccess(instructor, b.runtime.device.record.credential!.credentialId, permissions, true)
+    await syncAll(chain, c, a, b)
+    await expect(b.runtime.issueTicket('Another assistant', 'SUPPLY_ASSISTANT')).rejects.toThrow(/turned off/)
+    await b.runtime.cancelTicket(pending.ticketId)
+    await syncAll(chain, b, a, c)
+    expect((await a.runtime.tickets()).find(ticket => ticket.ticketId === pending.ticketId)?.status).toBe('cancelled')
+  })
+
   it('removing a member hands a new unit key to everyone else, so the removed member cannot read anything written afterwards', async () => {
     const { chain, a, b, c } = await unit()
     const before = c.runtime.status().currentEpoch

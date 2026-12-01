@@ -74,6 +74,10 @@ export class InsufficientFundsError extends Error {
   }
 }
 
+export class TicketFundingError extends Error {
+  constructor(readonly reason: 'DAMAGED' | 'UNDERFUNDED', message: string, options?: ErrorOptions) { super(message, options) }
+}
+
 type PlannedOutput = { lockingScript: LockingScript; satoshis: number }
 
 type CoinSelection =
@@ -333,7 +337,7 @@ export class DeviceWallet {
       const hex = this.localTxHex(state, spend.outpoint.txid) ?? (await this.api.txHex(spend.outpoint.txid)).trim().toLowerCase()
       if (computeTxid(hex) !== spend.outpoint.txid.toLowerCase()) throw new Error('The funding transaction the network returned is not the one this ticket names.')
       const source = Transaction.fromHex(hex), funding = source.outputs[spend.outpoint.vout]
-      if (!funding || funding.lockingScript.toHex() !== new P2PKH().lock(spend.key.toAddress('testnet')).toHex()) throw new Error('That output does not belong to this ticket key.')
+      if (!funding || funding.lockingScript.toHex() !== new P2PKH().lock(spend.key.toAddress('testnet')).toHex()) throw new TicketFundingError('DAMAGED', 'That output does not belong to this ticket key.')
       const tx = new Transaction()
       tx.addInput({ sourceTransaction: source, sourceOutputIndex: spend.outpoint.vout, unlockingScriptTemplate: new P2PKH().unlock(spend.key) })
       for (const record of spend.records) tx.addOutput({ lockingScript: encodeArgusRecordScript(record), satoshis: 0 })
@@ -343,7 +347,7 @@ export class DeviceWallet {
       try {
         await tx.fee(new SatoshisPerKilobyte(rate))
       } catch (error) {
-        if (error instanceof RangeError) throw new Error('The ticket’s funding is too small to pay for this transaction.', { cause: error })
+        if (error instanceof RangeError) throw new TicketFundingError('UNDERFUNDED', 'The ticket’s funding is too small to pay for this transaction.', { cause: error })
         throw error
       }
       await tx.sign()
@@ -359,8 +363,8 @@ export class DeviceWallet {
   }
 
   /** Broadcasts pending transactions in creation order. See the file header for the rules. */
-  flush(): Promise<WalletFlushResult> {
-    return this.exclusive(() => this.flushPending())
+  flush(broadcast: ChainApi['broadcast'] = hex => this.api.broadcast(hex)): Promise<WalletFlushResult> {
+    return this.exclusive(() => this.flushPending(broadcast))
   }
 
   async pending(): Promise<WalletPendingTx[]> {
@@ -562,7 +566,7 @@ export class DeviceWallet {
     return clonePending(pendingTx)
   }
 
-  private async flushPending(): Promise<WalletFlushResult> {
+  private async flushPending(broadcast: ChainApi['broadcast']): Promise<WalletFlushResult> {
     let state = await this.loadState()
     const result: WalletFlushResult = { broadcast: [], rolledBack: [], stillPending: [] }
     let conflictSeen = false
@@ -573,7 +577,7 @@ export class DeviceWallet {
 
       let outcome: BroadcastOutcome
       try {
-        outcome = await this.api.broadcast(tx.hex)
+        outcome = await broadcast(tx.hex)
       } catch (error) {
         // A ChainApi should classify instead of throwing; if one throws anyway, we cannot know.
         outcome = { status: 'ambiguous', message: errorMessage(error) }

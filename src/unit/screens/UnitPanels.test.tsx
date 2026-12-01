@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { ArgusAppProjection } from '../../distributed/appIntegration'
+import { ROLE_PERMISSIONS } from '../../auth/authorization'
 import type { MemberProjection } from '../../distributed/types'
 import type { UnitRuntime, UnitStatus } from '../runtime'
 import { MembersPanel, WalletPanel } from './UnitPanels'
@@ -13,6 +14,33 @@ const member = (publicIdentity: string, displayName: string): MemberProjection =
 const projection = (members: MemberProjection[]) => ({ members }) as unknown as ArgusAppProjection
 
 describe('Members & access', () => {
+  it('lets a Master edit one person, cancel, restore defaults, and retry a failed save', async () => {
+    const pat = { ...member('pat', 'Pat'), role: 'SUPPLY_ASSISTANT' as const }
+    const credential = { credentialId: pat.credentialId, subjectPublicIdentity: 'pat', role: pat.role, permissions: [...ROLE_PERMISSIONS[pat.role], 'audit.read'] }
+    const next = projection([pat]), onProjection = vi.fn(), notify = vi.fn()
+    const changeMemberAccess = vi.fn().mockRejectedValueOnce(new Error('Sync first.')).mockResolvedValueOnce(next)
+    const runtime = fakeRuntime({}, { device: { record: { ...record, role: 'MASTER' } }, authorization: { credentialById: () => credential }, changeMemberAccess })
+    render(<MembersPanel runtime={runtime} projection={next} close={vi.fn()} onProjection={onProjection} notify={notify} />)
+    const edit = () => fireEvent.click(screen.getByRole('button', { name: 'Edit access' }))
+    edit()
+    expect(screen.getByRole('button', { name: 'Save access' })).toBeDisabled()
+    fireEvent.click(screen.getByLabelText('Issue gear'))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(changeMemberAccess).not.toHaveBeenCalled()
+    edit()
+    expect(screen.getByLabelText('Issue gear')).toBeChecked()
+    expect(screen.getByLabelText('View the activity log')).toBeChecked()
+    fireEvent.click(screen.getByRole('button', { name: 'Use role defaults' }))
+    expect(screen.getByLabelText('View the activity log')).not.toBeChecked()
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save access' }))
+    save()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Sync first.')
+    save()
+    await waitFor(() => expect(onProjection).toHaveBeenCalledWith(next))
+    expect(changeMemberAccess).toHaveBeenCalledWith('pat', pat.credentialId, ROLE_PERMISSIONS[pat.role], false)
+    expect(screen.queryByRole('form', { name: 'Access for Pat' })).toBeNull()
+  })
+
   it('has no join-code or admission form: a Master is pointed to Tickets, anyone else to a Master or Instructor', () => {
     const view = render(<MembersPanel runtime={fakeRuntime({ holdsAuthority: true }, { device: { record: { ...record, role: 'MASTER' } } })} projection={projection([])} close={() => undefined} onProjection={() => undefined} notify={() => undefined} />)
     expect(screen.queryByLabelText('Join code')).toBeNull()

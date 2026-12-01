@@ -12,7 +12,9 @@ export const permissions = [
 export type ArgusPermission = typeof permissions[number]
 
 export type AuthorityCredential = {
-  credentialVersion: 1
+  /** Version 2 is a Master-selected staff permission set. Version 1 follows its role. */
+  credentialVersion: 1 | 2
+  staffTicketsDisabled?: true
   credentialId: string
   subjectPublicIdentity: string
   role: ArgusRole
@@ -25,6 +27,8 @@ export type AuthorityCredential = {
 
 export type AuthorityRevocation = {
   revocationVersion: 1
+  /** Signed link for a permissions-only replacement, so outstanding staff tickets keep their issuer. */
+  accessSuccessorId?: string
   revocationId: string
   credentialId: string
   subjectPublicIdentity: string

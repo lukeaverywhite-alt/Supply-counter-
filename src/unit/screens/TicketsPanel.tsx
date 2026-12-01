@@ -20,7 +20,7 @@ const PAST_LABEL = { redeemed: 'Used', cancelled: 'Cancelled', expired: 'Expired
  */
 export function TicketsPanel({ runtime, projection, close, notify }: { runtime: UnitRuntime; projection: ArgusAppProjection; close: () => void; notify: (message: string) => void }) {
   const record = runtime.device.record, status = runtime.status()
-  const roles: ArgusRole[] = status.revoked ? [] : record.role === 'MASTER' ? ['SUPPLY_ASSISTANT', 'SUPPLY_OFFICER', 'INSTRUCTOR', ...(status.holdsAuthority ? ['MASTER' as const] : [])] : record.role === 'INSTRUCTOR' ? CADET_ROLES : []
+  const roles: ArgusRole[] = status.revoked || record.credential?.staffTicketsDisabled ? [] : record.role === 'MASTER' ? ['SUPPLY_ASSISTANT', 'SUPPLY_OFFICER', 'INSTRUCTOR', ...(status.holdsAuthority ? ['MASTER' as const] : [])] : record.role === 'INSTRUCTOR' ? CADET_ROLES : []
   const [name, setName] = useState(''), [role, setRole] = useState<ArgusRole>('SUPPLY_ASSISTANT'), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [result, setResult] = useState<{ ticket: IssuedTicket; qr?: string; qrError?: boolean }>(), [copied, setCopied] = useState(false), [cancelling, setCancelling] = useState('')
   const canShare = typeof navigator.share === 'function'
@@ -66,7 +66,7 @@ export function TicketsPanel({ runtime, projection, close, notify }: { runtime: 
           {error && <div className="workflow-error" role="alert">{error}</div>}
           <div className="modal-actions"><button className="primary-button" type="submit" disabled={busy}>{busy ? 'Making ticket…' : 'Make ticket'}</button></div>
         </form>
-      ) : <p className="safe-note">{status.revoked ? 'Your access to this unit was removed.' : 'Only a Master or an Instructor can make tickets.'}</p>}
+      ) : <p className="safe-note">{status.revoked ? 'Your access to this unit was removed.' : record.credential?.staffTicketsDisabled ? 'Staff invitations are turned off for you. You can still cancel tickets you issued.' : 'Only a Master or an Instructor can make tickets.'}</p>}
       {result && (
         <div className="validation ticket-result" role="status">
           <strong>Ticket ready for {result.ticket.displayName}</strong>
@@ -81,6 +81,7 @@ export function TicketsPanel({ runtime, projection, close, notify }: { runtime: 
           <p className="safe-note">Anyone who has this code can join as {result.ticket.displayName} until it is used or cancelled. Send it only to them.</p>
         </div>
       )}
+      {!roles.length && error && <div className="workflow-error" role="alert">{error}</div>}
       <h3>Tickets out</h3>
       {out.length ? (
         <ul className="panel-rows" aria-label="Tickets out">

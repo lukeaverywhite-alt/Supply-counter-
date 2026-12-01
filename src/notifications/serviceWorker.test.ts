@@ -50,6 +50,23 @@ function loadWorker({ windows = [] as FakeWindow[], permission = 'granted' as No
   return { handlers, shown, openWindow, dispatch, putSummary }
 }
 
+it('serves a launch immediately and caches an independent response even if storage opens late', async () => {
+  let openCache!: () => void
+  const cacheReady = new Promise<void>(resolve => { openCache = resolve })
+  const put = vi.fn(async (_key: string, response: Response) => response.text())
+  let fetchHandler!: Handler
+  const self = { location: new URL(SCOPE), addEventListener: (type: string, handler: Handler) => { if (type === 'fetch') fetchHandler = handler } }
+  new Function('self', 'caches', 'fetch', SOURCE)(self, { open: async () => { await cacheReady; return { put } } }, async () => new Response('ARGUS'))
+  let delivery!: Promise<Response>
+  const pending: Promise<unknown>[] = []
+  fetchHandler({ request: { method: 'GET', url: SCOPE, mode: 'navigate' },
+    respondWith: (value: Promise<Response>) => { delivery = value }, waitUntil: (value: Promise<unknown>) => pending.push(value) })
+  expect(await (await delivery).text()).toBe('ARGUS')
+  openCache()
+  await Promise.all(pending)
+  expect(await put.mock.results[0].value).toBe('ARGUS')
+})
+
 const click = (data: unknown) => ({ notification: { data, close: vi.fn() } })
 
 describe('service worker: notification clicks', () => {

@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { unitAnchorAddress } from '../../blockchain/anchor'
 import { FakeChain } from '../../chain/fakeChain'
 import { MemoryWalletStateStore } from '../../chain/walletStore'
 import { memoryStorage } from '../../test/joinByTicket'
@@ -121,11 +122,74 @@ describe('the identity gate: I have a ticket', { timeout: 240_000 }, () => {
     expect(await screen.findByText('Finishing joining', {}, { timeout: 120_000 })).toBeInTheDocument()
     expect(loadDeviceVault(storage)).toMatchObject({ role: 'PENDING', displayName: 'Pia Pending' })
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
-    expect(await screen.findByText('Still waiting for the network. Try again in a moment.')).toBeInTheDocument()
+    expect(await screen.findByText('Waiting for confirmation. ARGUS will check again automatically.')).toBeInTheDocument()
     chain.clearInjectedFailures()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(await screen.findByText('In as Pia Pending, SUPPLY_ASSISTANT', {}, { timeout: 120_000 })).toBeInTheDocument()
     expect(loadDeviceVault(storage)).toMatchObject({ role: 'SUPPLY_ASSISTANT', unit: { unitName: 'Bethel NJROTC' } })
+  })
+
+  it('remembers a checked ticket when its unit announcement is delayed, then finishes after reload and reconnect', async () => {
+    const issued = await master.issueTicket('Riley Retry', 'SUPPLY_OFFICER')
+    await master.syncNow(); chain.mine()
+    const opts = options(), storage = memoryStorage()
+    const mount = () => render(<UnitGate runtimeOptions={opts} storage={storage}>{runtime => <p>In as {runtime.device.record.displayName}</p>}</UnitGate>)
+    mount()
+    await enterCode(issued.code)
+    await screen.findByText('Ticket for Riley Retry')
+    const history = chain.confirmedHistory.bind(chain)
+    const lag = vi.spyOn(chain, 'confirmedHistory').mockImplementation((address, query) =>
+      address === unitAnchorAddress(master.device.record.unit!.unitId) ? Promise.resolve({ items: [] }) : history(address, query))
+    try {
+      for (const field of ['Passphrase', 'Confirm passphrase']) fireEvent.change(screen.getByLabelText(field), { target: { value: PASS } })
+      fireEvent.click(screen.getByRole('button', { name: 'Join unit' }))
+      await screen.findByRole('heading', { name: 'Finishing joining' })
+      const identity = loadDeviceVault(storage)!.signingIdentity
+      expect(loadDeviceVault(storage)?.role).toBe('PENDING')
+      cleanup()
+      mount()
+      fireEvent.change(await screen.findByLabelText('Passphrase'), { target: { value: PASS } })
+      fireEvent.click(screen.getByRole('button', { name: 'Unlock' }))
+      await screen.findByRole('heading', { name: 'Finishing joining' })
+      lag.mockRestore()
+      fireEvent(window, new Event('online'))
+      expect(await screen.findByText('In as Riley Retry')).toBeInTheDocument()
+      expect(loadDeviceVault(storage)).toMatchObject({ signingIdentity: identity, role: 'SUPPLY_OFFICER' })
+    } finally { lag.mockRestore() }
+  })
+
+  it('handles two Join submissions in one render and lets a pending member use a replacement after cancellation', async () => {
+    const ticket = await master.issueTicket('Jules Original', 'SUPPLY_ASSISTANT')
+    const replacement = await master.issueTicket('Jules Replacement', 'SUPPLY_ASSISTANT')
+    await master.syncNow(); chain.mine()
+    const storage = gate()
+    await enterCode(ticket.code)
+    await screen.findByText('Ticket for Jules Original')
+    for (const field of ['Passphrase', 'Confirm passphrase']) fireEvent.change(screen.getByLabelText(field), { target: { value: PASS } })
+    chain.failNextBroadcasts('ambiguous', 1)
+    const form = screen.getByRole('form', { name: 'I have a ticket' })
+    act(() => { fireEvent.submit(form); fireEvent.submit(form) })
+    await screen.findByRole('heading', { name: 'Finishing joining' })
+    expect(loadDeviceVault(storage)?.role).toBe('PENDING')
+    await master.cancelTicket(ticket.ticketId); await master.syncNow(); chain.mine()
+    fireEvent(window, new Event('online'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('This ticket was cancelled.')
+    fireEvent.change(screen.getByLabelText('Ticket code'), { target: { value: replacement.code } })
+    fireEvent.click(screen.getByRole('button', { name: 'Check ticket' }))
+    await screen.findByText('Ticket for Jules Replacement')
+    fireEvent.click(screen.getByRole('button', { name: 'Join unit' }))
+    expect(await screen.findByText('In as Jules Replacement, SUPPLY_ASSISTANT')).toBeInTheDocument()
+  })
+
+  it('keeps a checked ticket when only the passphrase needs correction', async () => {
+    gate()
+    await enterCode(codes.scanned)
+    await screen.findByText('Ticket for Sam Scanned')
+    for (const field of ['Passphrase', 'Confirm passphrase']) fireEvent.change(screen.getByLabelText(field), { target: { value: 'missing a number' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Join unit' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('letter and a number')
+    expect(screen.getByRole('button', { name: 'Join unit' })).toBeEnabled()
+    expect(screen.getByLabelText('Passphrase')).toBeVisible()
   })
 
   it('goes back to the first screen from the ticket entry', async () => {

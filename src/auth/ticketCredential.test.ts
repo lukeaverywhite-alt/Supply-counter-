@@ -22,6 +22,30 @@ async function redeemedFact(input: { issuer: ArgusIdentityProvider; issuerCreden
 }
 
 describe('the authority -> ticket -> device credential chain (ADR 012)', () => {
+  it('keeps an existing invitation valid across access edits, blocks new tickets when disabled and enforces removal', async () => {
+    const authority = await WebCryptoIdentityProvider.create(), instructor = await WebCryptoIdentityProvider.create()
+    const original = await credentialFor(authority, await instructor.getPublicIdentity(), 'INSTRUCTOR')
+    const service = new AuthorizationService(await authority.getPublicIdentity(), authority)
+    await service.acceptCredential(original)
+    const edited = await issueCredential(authority, { credentialVersion: 2, subjectPublicIdentity: original.subjectPublicIdentity,
+      role: 'INSTRUCTOR', permissions: original.permissions.filter(permission => permission !== 'inventory.issue'), issuedAt: at(HOUR / 2) })
+    await service.acceptCredential(edited)
+    await service.acceptRevocation(await issueRevocation(authority, original, edited.issuedAt, undefined, edited.credentialId))
+    const fact = await redeemedFact({ issuer: instructor, issuerCredentials: [original], role: 'SUPPLY_ASSISTANT', subject: 'new-member' })
+    await service.acceptCredential(ticketCredential(fact))
+    expect(service.verifiedTicketCredential(fact.ticketId, 'new-member')).toBeDefined()
+    const disabled = await issueCredential(authority, { credentialVersion: 2, staffTicketsDisabled: true, role: 'INSTRUCTOR',
+      subjectPublicIdentity: original.subjectPublicIdentity, permissions: edited.permissions, issuedAt: at(2 * HOUR) })
+    await service.acceptCredential(disabled)
+    await service.acceptRevocation(await issueRevocation(authority, edited, disabled.issuedAt, undefined, disabled.credentialId))
+    const later = await redeemedFact({ issuer: instructor, issuerCredentials: [original], role: 'SUPPLY_ASSISTANT', subject: 'later-member', redeemedAt: at(3 * HOUR) })
+    await service.acceptCredential(ticketCredential(later))
+    const newTicket = await redeemedFact({ issuer: instructor, issuerCredentials: [disabled], role: 'SUPPLY_ASSISTANT', subject: 'another-member', issuedAt: 2.5 * HOUR, redeemedAt: at(3 * HOUR) })
+    await expect(service.acceptCredential(ticketCredential(newTicket))).rejects.toThrow(/not authorized/)
+    await service.acceptRevocation(await issueRevocation(authority, disabled, at(2.5 * HOUR)))
+    expect(service.verifiedTicketCredential(later.ticketId, 'later-member')).toBeUndefined()
+  })
+
   it('signs and checks with the ticket key: k1sig, over the exact text', async () => {
     const keys = await deriveTicketKeys(makeTicketSecret()), other = await deriveTicketKeys(makeTicketSecret())
     const signature = signWithTicketKey(keys.privateKey, 'hello')

@@ -2,8 +2,8 @@ import { Transaction } from '@bsv/sdk'
 import { AuthorizationService, ticketCredential } from '../auth/authorization'
 import { unitAnchorAddress } from '../blockchain/anchor'
 import { computeTxid, decodeArgusRecords } from '../chain/codec'
-import type { ChainApi } from '../chain/types'
-import { DeviceWallet } from '../chain/wallet'
+import type { BroadcastOutcome, ChainApi } from '../chain/types'
+import { DeviceWallet, TicketFundingError } from '../chain/wallet'
 import { IndexedDbWalletStateStore } from '../chain/walletStore'
 import { WhatsOnChainApi } from '../chain/woc'
 import { canonicalize } from '../distributed/canonical'
@@ -30,7 +30,9 @@ import { completeTicketRedemption, forgetRedemption, readRedemption, sealRedempt
 
 /** What a person is told when a ticket cannot be used, in words a cadet can act on (the code reader's own three come from TicketCodeError). */
 export const TICKET_REFUSALS = {
+  UNDERFUNDED: 'This ticket has too little funding to join. Ask the person who made it for a replacement.',
   EXPIRED: 'This ticket has expired; ask for a new one.',
+  AWAITING_SPEND: 'Your registration is saved. ARGUS is waiting for confirmation of the transaction this phone already signed.',
   CANCELLED: 'This ticket was cancelled.',
   USED: 'This ticket was already used on another device.',
   NOT_ON_NETWORK: 'This ticket is not on the network yet. Ask the person who made it to open A.R.G.U.S. while online, then try again.',
@@ -38,6 +40,10 @@ export const TICKET_REFUSALS = {
 } as const
 export type TicketRefusalReason = keyof typeof TICKET_REFUSALS
 export class TicketRefusal extends Error {
+  endsRegistration(signed: boolean) {
+    if (signed) return this.reason === 'USED' || this.reason === 'CANCELLED'
+    return this.reason !== 'NOT_ON_NETWORK' && this.reason !== 'AWAITING_SPEND'
+  }
   constructor(readonly reason: TicketRefusalReason) { super(TICKET_REFUSALS[reason]); this.name = 'TicketRefusal' }
 }
 
@@ -72,6 +78,17 @@ export async function ticketHistory(api: ChainApi, keys: TicketKeys) {
   return entries
 }
 
+/** A retry can report spent after the first submission actually succeeded. Wait for the index to
+ * identify the spend before either granting access or discarding the saved transaction. */
+export async function broadcastTicket(api: ChainApi, hex: string, keys: TicketKeys, funding: { txid: string; vout: number }): Promise<BroadcastOutcome> {
+  const outcome = await api.broadcast(hex)
+  if (outcome.status !== 'conflict') return outcome
+  const entries = await ticketHistory(api, keys)
+  const spender = entries.find(entry => entry.spends.includes(outpoint(funding)))
+  if (!spender) return { status: 'ambiguous', message: 'Waiting for the network to identify the ticket transaction.' }
+  return spender.txid === computeTxid(hex) ? { status: 'accepted', txid: spender.txid, alreadyKnown: true } : outcome
+}
+
 /** The first TICKET record at the address that is genuine: for this ticket key, and signed by someone the unit's authority lets issue it. */
 async function genuinePackage(entries: Awaited<ReturnType<typeof ticketHistory>>, keys: TicketKeys, at: string) {
   const verifier = await WebCryptoIdentityProvider.create()
@@ -96,7 +113,11 @@ export async function ticketCheckTime(api: ChainApi, now?: () => Date) {
 export function refuseSpentOrExpired(entries: Awaited<ReturnType<typeof ticketHistory>>, invitation: { funding: { txid: string; vout: number }; expiresAt: string }, checkedAt: string, ownSpend?: string) {
   const spender = entries.find(entry => entry.spends.includes(outpoint(invitation.funding)))
   if (spender && spender.txid !== ownSpend) throw new TicketRefusal(spender.records.some(record => (record.value as { kind?: unknown } | undefined)?.kind === 'TICKET_CANCELLED') ? 'CANCELLED' : 'USED')
-  if (!spender && Date.parse(checkedAt) >= Date.parse(invitation.expiresAt)) throw new TicketRefusal('EXPIRED')
+  if (!spender && Date.parse(checkedAt) >= Date.parse(invitation.expiresAt)) {
+    // A signed transaction may have been accepted before expiry but still be absent from address history.
+    // Wait for proof without broadcasting again or dropping this phone's registration.
+    throw new TicketRefusal(ownSpend ? 'AWAITING_SPEND' : 'EXPIRED')
+  }
 }
 
 async function openTicket(code: string, options: OpenOptions): Promise<OpenedTicket> {
@@ -177,21 +198,37 @@ export async function redeemTicket(device: UnlockedDevice, ticket: OpenedTicket 
   const wallet = DeviceWallet.fromWif(device.walletWif, api, options.walletStore ?? new IndexedDbWalletStateStore())
   const marker = `redeem:${invitation.ticketId}`
   let txid = inProgress?.txid ?? (await wallet.pending()).find(tx => tx.correlationIds.includes(marker))?.txid
-  if (!txid) txid = await prepareRedemption(device, opened, { api, wallet, ledger, now, marker })
-  if (!inProgress) await sealRedemption(device, { ticketId: invitation.ticketId, code: opened.code, txid }, storage)
+  if (!txid) {
+    try { txid = await prepareRedemption(device, opened, { api, wallet, ledger, now, marker }) }
+    catch (error) { if (error instanceof TicketFundingError) throw new TicketRefusal(error.reason); throw error }
+  }
+  const localHex = await wallet.ownTxHex(txid)
+  if (localHex && !inProgress?.hex) {
+    await sealRedemption(device, { ticketId: invitation.ticketId, code: opened.code, txid, hex: localHex }, storage)
+  }
 
-  const flushed = await wallet.flush()
-  if ((await wallet.pending()).some(tx => tx.txid === txid)) return { status: 'PENDING', device, txid }
-  const hex = await wallet.ownTxHex(txid)
-  if (!hex) {
+  let hex: string
+  let refusal: { status: string; message: string } | undefined
+  if (localHex) {
+    const flushed = await wallet.flush(bytes => computeTxid(bytes) === txid ? broadcastTicket(api, bytes, opened.keys, invitation.funding) : api.broadcast(bytes))
+    if ((await wallet.pending()).some(tx => tx.txid === txid)) return { status: 'PENDING', device, txid }
+    const rolledBack = flushed.rolledBack.find(entry => entry.txid === txid)
+    if (rolledBack) refusal = { status: rolledBack.status, message: rolledBack.reason }
+    hex = localHex
+  } else {
+    // A phone can retain the encrypted vault while losing its separate IndexedDB wallet.
+    // Older vaults only saved the hash, so recover those bytes from the network if available.
+    hex = inProgress?.hex ?? (await api.txHex(txid)).trim().toLowerCase()
+    if (computeTxid(hex) !== txid || !inputsOf(hex).includes(outpoint(invitation.funding))) throw new TicketRefusal('DAMAGED')
+    const outcome = await broadcastTicket(api, hex, opened.keys, invitation.funding)
+    if (outcome.status === 'ambiguous') return { status: 'PENDING', device, txid }
+    if (outcome.status !== 'accepted') refusal = outcome
+  }
+  if (refusal) {
     forgetRedemption(device, storage)
-    const refused = flushed.rolledBack.find(entry => entry.txid === txid)
-    if (refused && refused.status !== 'conflict') throw new Error(`The network refused this redemption (${refused.reason}). Try again.`)
-    // The funding output was spent first: by a cancellation, or by another device's redemption. Read which, and say so.
+    if (refusal.status !== 'conflict') throw new Error(`The network refused this redemption (${refusal.message}). Try again.`)
     await openTicket(opened.code, { api, now })
-    // The address does not show the spender yet (an index lags the network), but the network said the output is spent.
-    if (refused) throw new TicketRefusal('USED')
-    throw new Error('This redemption did not reach the network. Try again.')
+    throw new TicketRefusal('USED')
   }
   // Accepted. The fact in it is this device's admission: kept as delivered from the chain, with the spend that proves it.
   const envelope = deserializeEnvelope(decodeArgusRecords(hex).find(record => record.kind === 'E')!.payload), spends = [outpoint(invitation.funding)]
@@ -205,5 +242,10 @@ export async function redeemTicket(device: UnlockedDevice, ticket: OpenedTicket 
 /** Finishes a redemption a restart or an unanswered network left PENDING, with the same transaction. Undefined when none is in progress. */
 export async function resumeTicketRedemption(device: UnlockedDevice, options: UnitRuntimeOptions & { now?: () => Date } = {}) {
   const inProgress = await readRedemption(device)
-  return inProgress ? redeemTicket(device, inProgress.code, options) : undefined
+  if (!inProgress) return undefined
+  try { return await redeemTicket(device, inProgress.code, options) }
+  catch (error) {
+    if (error instanceof TicketRefusal && error.endsRegistration(Boolean(inProgress.txid))) forgetRedemption(device, options.storage ?? localStorage)
+    throw error
+  }
 }

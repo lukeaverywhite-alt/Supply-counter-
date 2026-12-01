@@ -1,3 +1,4 @@
+import { validMemberAccess } from './memberAccess'
 import { canonicalize, sha256 } from '../distributed/canonical'
 import type { ArgusIdentityProvider } from '../identity/identity'
 import { verifyTicketSignature } from '../identity/ticketKeys'
@@ -19,13 +20,13 @@ const CADET_OUTSIDE_UNIT = 'A cadet never joins the unit: cadets read only their
 type Clock = () => string
 const unsigned = <T extends { signature: string }>(value: T) => { const rest: Partial<T> = { ...value }; delete rest.signature; return canonicalize(rest) }
 
-export async function issueCredential(issuer: ArgusIdentityProvider, input: Omit<AuthorityCredential, 'credentialVersion' | 'credentialId' | 'issuedBy' | 'signature'> & { credentialId?: string }, clock: Clock = () => new Date().toISOString()): Promise<AuthorityCredential> {
-  const credential = { credentialVersion: 1 as const, credentialId: input.credentialId ?? crypto.randomUUID(), subjectPublicIdentity: input.subjectPublicIdentity, role: input.role, permissions: [...new Set(input.permissions)].sort() as ArgusPermission[], issuedAt: input.issuedAt || clock(), issuedBy: await issuer.getPublicIdentity(), ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}) }
+export async function issueCredential(issuer: ArgusIdentityProvider, input: Omit<AuthorityCredential, 'credentialVersion' | 'credentialId' | 'issuedBy' | 'signature'> & { credentialId?: string; credentialVersion?: 1 | 2 }, clock: Clock = () => new Date().toISOString()): Promise<AuthorityCredential> {
+  const credential = { credentialVersion: input.credentialVersion ?? 1, ...(input.staffTicketsDisabled && { staffTicketsDisabled: true as const }), credentialId: input.credentialId ?? crypto.randomUUID(), subjectPublicIdentity: input.subjectPublicIdentity, role: input.role, permissions: [...new Set(input.permissions)].sort() as ArgusPermission[], issuedAt: input.issuedAt || clock(), issuedBy: await issuer.getPublicIdentity(), ...(input.expiresAt ? { expiresAt: input.expiresAt } : {}) }
   return { ...credential, signature: await issuer.sign(canonicalize(credential)) }
 }
 
-export async function issueRevocation(issuer: ArgusIdentityProvider, credential: AuthorityCredential, effectiveAt: string, revocationId: string = crypto.randomUUID()): Promise<AuthorityRevocation> {
-  const value = { revocationVersion: 1 as const, revocationId, credentialId: credential.credentialId, subjectPublicIdentity: credential.subjectPublicIdentity, effectiveAt, issuedBy: await issuer.getPublicIdentity() }
+export async function issueRevocation(issuer: ArgusIdentityProvider, credential: AuthorityCredential, effectiveAt: string, revocationId: string = crypto.randomUUID(), accessSuccessorId?: string): Promise<AuthorityRevocation> {
+  const value = { revocationVersion: 1 as const, revocationId, ...(accessSuccessorId && { accessSuccessorId }), credentialId: credential.credentialId, subjectPublicIdentity: credential.subjectPublicIdentity, effectiveAt, issuedBy: await issuer.getPublicIdentity() }
   return { ...value, signature: await issuer.sign(canonicalize(value)) }
 }
 
@@ -34,7 +35,7 @@ export async function issueRevocation(issuer: ArgusIdentityProvider, credential:
  * (cadets.admit and notices.send, mw-kmgi38.1) lacks it until it is re-issued (mw-kmgi38.11). A ticket credential never needs it:
  * every verifier derives its permissions from the role (ticketCredential).
  */
-export const lacksRolePermissions = (credential: AuthorityCredential) => !isTicketCredential(credential) && credential.role !== 'CADET' && ROLE_PERMISSIONS[credential.role].some(permission => !credential.permissions.includes(permission))
+export const lacksRolePermissions = (credential: AuthorityCredential) => credential.credentialVersion === 1 && !isTicketCredential(credential) && credential.role !== 'CADET' && ROLE_PERMISSIONS[credential.role].some(permission => !credential.permissions.includes(permission))
 const REISSUED_PREFIX = 'reissued-'
 export const isReissuedCredential = (credential: Pick<AuthorityCredential, 'credentialId'>) => credential.credentialId.startsWith(REISSUED_PREFIX)
 /**
@@ -99,8 +100,22 @@ export class AuthorizationService {
     if (issuer === this.rootIdentity) return true
     if (seen.has(issuer) || role === 'MASTER') return false
     seen.add(issuer)
-    const unrevokedAt = (c: AuthorityCredential) => { const revocation = this.revocations.get(c.credentialId); return !revocation || revocation.effectiveAt > redeemedAt }
-    return [...this.credentials.values()].some(c => c.subjectPublicIdentity === issuer && !ticketRuleViolation(c.role, role) && this.credentialActiveAt(c, issuedAt) && unrevokedAt(c) && this.chainValid(c, seen))
+    return [...this.credentials.values()].some(c => c.subjectPublicIdentity === issuer && !c.staffTicketsDisabled && !ticketRuleViolation(c.role, role) && this.credentialActiveAt(c, issuedAt) && this.ticketIssuerStillAuthorized(c, redeemedAt) && this.chainValid(c, seen))
+  }
+
+  private ticketIssuerStillAuthorized(credential: AuthorityCredential, redeemedAt: string) {
+    const visited = new Set<string>()
+    let current = credential
+    for (;;) {
+      const revocation = this.revocations.get(current.credentialId)
+      if (!revocation || revocation.effectiveAt > redeemedAt) return true
+      if (!revocation.accessSuccessorId || visited.has(current.credentialId)) return false
+      visited.add(current.credentialId)
+      const next = this.credentials.get(revocation.accessSuccessorId)
+      if (!next || next.role !== credential.role || next.subjectPublicIdentity !== credential.subjectPublicIdentity ||
+          next.issuedAt !== revocation.effectiveAt || next.issuedBy !== revocation.issuedBy || !this.chainValid(next)) return false
+      current = next
+    }
   }
 
   /**
@@ -144,14 +159,16 @@ export class AuthorizationService {
 
   async acceptCredential(credential: AuthorityCredential) {
     if (isTicketCredential(credential)) return this.acceptTicketCredential(credential)
-    if (credential.credentialVersion !== 1 || !credential.credentialId || !credential.subjectPublicIdentity || !credential.issuedBy || !Array.isArray(credential.permissions)) throw new Error('Malformed authority credential.')
+    if (![1, 2].includes(credential.credentialVersion) || !Object.hasOwn(ROLE_PERMISSIONS, credential.role) || !credential.credentialId || !credential.subjectPublicIdentity || !credential.issuedBy || !Array.isArray(credential.permissions)) throw new Error('Malformed authority credential.')
     if (credential.role === 'CADET') throw new Error(CADET_OUTSIDE_UNIT)
     if (!(await this.verifier.verify(unsigned(credential), credential.signature, credential.issuedBy))) throw new Error('Invalid credential signature.')
     if (!this.issuerCanAuthorize(credential.issuedBy, credential.issuedAt)) throw new Error('Credential issuer is not authorized.')
     // Master authority is delegated only by the unit authority itself, never re-delegated by another Master.
     if (credential.role === 'MASTER' && credential.issuedBy !== this.rootIdentity) throw new Error('Only the unit authority can make someone a Master.')
     if (credential.expiresAt && credential.expiresAt <= credential.issuedAt) throw new Error('Credential expiration is invalid.')
-    if (credential.permissions.some(p => !ROLE_PERMISSIONS[credential.role].includes(p))) throw new Error('Credential contains permissions outside its role.')
+    if (credential.staffTicketsDisabled !== undefined && (credential.staffTicketsDisabled !== true || credential.role !== 'INSTRUCTOR' || credential.credentialVersion !== 2)) throw new Error('Invalid staff invitation setting.')
+    if (credential.credentialVersion === 2 && !validMemberAccess(credential.role, credential.permissions, ROLE_PERMISSIONS[credential.role])) throw new Error('Invalid individual access settings.')
+    if (credential.credentialVersion === 1 && credential.permissions.some(p => !ROLE_PERMISSIONS[credential.role].includes(p))) throw new Error('Credential contains permissions outside its role.')
     this.credentials.set(credential.credentialId, credential)
   }
 
@@ -164,6 +181,7 @@ export class AuthorizationService {
     this.revocations.set(revocation.credentialId, revocation)
   }
 
+  credentialById(credentialId: string) { return this.credentials.get(credentialId) }
   hasCredential(credentialId: string) { return this.credentials.has(credentialId) }
   /** The ticket credential admitting this device by this ticket, when its proof was verified and its chain still holds. */
   verifiedTicketCredential(ticketId: string, subjectPublicIdentity: string) { const credential = this.credentials.get(ticketId); return credential && isTicketCredential(credential) && credential.subjectPublicIdentity === subjectPublicIdentity && this.chainValid(credential) ? credential : undefined }
