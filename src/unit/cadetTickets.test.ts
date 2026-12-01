@@ -157,6 +157,21 @@ describe('a ticket per cadet (ADR 013, mw-kmgi38.2)', { timeout: 240_000 }, () =
     expect(store.getItem(DEVICE_VAULT_STORAGE_KEY)).toBeNull()
   })
 
+  it('recovers an accepted cadet registration when indexing resumes after ticket expiry', async () => {
+    const ticket = await issue(master, chain, cadetId, true), store = phone()
+    chain.failNextBroadcasts('ambiguousButAccepted')
+    const pending = await redeemCadetTicket(ticket.code, { passphrase: PASSPHRASE }, { api: chain, storage: store })
+    expect(pending.status).toBe('PENDING')
+    const options = { api: chain, storage: store, now: () => new Date(Date.parse(ticket.expiresAt) + 1) }
+    const history = vi.spyOn(chain, 'unconfirmedHistory').mockResolvedValue([])
+    const sends = chain.requestCount.broadcast
+    try {
+      await expect(resumeCadetRedemption({ passphrase: PASSPHRASE }, options)).rejects.toThrow(/waiting for confirmation/i)
+      expect(chain.requestCount.broadcast).toBe(sends)
+    } finally { history.mockRestore() }
+    expect(await resumeCadetRedemption({ passphrase: PASSPHRASE }, options)).toMatchObject({ status: 'ACTIVE', txid: pending.txid })
+  })
+
   it('an unanswered redemption is PENDING and resumes with the very same transaction; a staff code is not a cadet code, nor the reverse', async () => {
     const ticket = await issue(master, chain, cadetId, true), store = phone()
     chain.failNextBroadcasts('ambiguousButAccepted')

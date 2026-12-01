@@ -32,6 +32,7 @@ import { completeTicketRedemption, forgetRedemption, readRedemption, sealRedempt
 export const TICKET_REFUSALS = {
   UNDERFUNDED: 'This ticket has too little funding to join. Ask the person who made it for a replacement.',
   EXPIRED: 'This ticket has expired; ask for a new one.',
+  AWAITING_SPEND: 'Your registration is saved. ARGUS is waiting for confirmation of the transaction this phone already signed.',
   CANCELLED: 'This ticket was cancelled.',
   USED: 'This ticket was already used on another device.',
   NOT_ON_NETWORK: 'This ticket is not on the network yet. Ask the person who made it to open A.R.G.U.S. while online, then try again.',
@@ -39,6 +40,10 @@ export const TICKET_REFUSALS = {
 } as const
 export type TicketRefusalReason = keyof typeof TICKET_REFUSALS
 export class TicketRefusal extends Error {
+  endsRegistration(signed: boolean) {
+    if (signed) return this.reason === 'USED' || this.reason === 'CANCELLED'
+    return this.reason !== 'NOT_ON_NETWORK' && this.reason !== 'AWAITING_SPEND'
+  }
   constructor(readonly reason: TicketRefusalReason) { super(TICKET_REFUSALS[reason]); this.name = 'TicketRefusal' }
 }
 
@@ -108,7 +113,11 @@ export async function ticketCheckTime(api: ChainApi, now?: () => Date) {
 export function refuseSpentOrExpired(entries: Awaited<ReturnType<typeof ticketHistory>>, invitation: { funding: { txid: string; vout: number }; expiresAt: string }, checkedAt: string, ownSpend?: string) {
   const spender = entries.find(entry => entry.spends.includes(outpoint(invitation.funding)))
   if (spender && spender.txid !== ownSpend) throw new TicketRefusal(spender.records.some(record => (record.value as { kind?: unknown } | undefined)?.kind === 'TICKET_CANCELLED') ? 'CANCELLED' : 'USED')
-  if (!spender && Date.parse(checkedAt) >= Date.parse(invitation.expiresAt)) throw new TicketRefusal('EXPIRED')
+  if (!spender && Date.parse(checkedAt) >= Date.parse(invitation.expiresAt)) {
+    // A signed transaction may have been accepted before expiry but still be absent from address history.
+    // Wait for proof without broadcasting again or dropping this phone's registration.
+    throw new TicketRefusal(ownSpend ? 'AWAITING_SPEND' : 'EXPIRED')
+  }
 }
 
 async function openTicket(code: string, options: OpenOptions): Promise<OpenedTicket> {
@@ -236,7 +245,7 @@ export async function resumeTicketRedemption(device: UnlockedDevice, options: Un
   if (!inProgress) return undefined
   try { return await redeemTicket(device, inProgress.code, options) }
   catch (error) {
-    if (error instanceof TicketRefusal && error.reason !== 'NOT_ON_NETWORK') forgetRedemption(device, options.storage ?? localStorage)
+    if (error instanceof TicketRefusal && error.endsRegistration(Boolean(inProgress.txid))) forgetRedemption(device, options.storage ?? localStorage)
     throw error
   }
 }

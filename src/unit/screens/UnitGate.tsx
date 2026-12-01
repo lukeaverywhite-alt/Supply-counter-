@@ -70,9 +70,10 @@ export function UnitGate({ children, runtimeOptions, storage = localStorage }: U
       const result = await redeemTicket(device, opened, openOptions)
       if (result.status === 'PENDING') setStep({ kind: 'pending', device: result.device }); else await open(result.device)
     } catch (cause) {
-      if (cause instanceof TicketRefusal && cause.reason !== 'NOT_ON_NETWORK') {
+      const saved = await readRedemption(device)
+      if (cause instanceof TicketRefusal && cause.endsRegistration(Boolean(saved?.txid))) {
         forgetRedemption(device, storage)
-      } else if (await readRedemption(device)) {
+      } else if (saved) {
         setError(pendingProblem(cause))
         setStep({ kind: 'pending', device })
         return

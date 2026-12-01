@@ -103,7 +103,7 @@ export async function redeemCadetTicket(ticket: OpenedCadetTicket | string, inpu
   try {
     return await finishCadetRedemption(device, pending ?? intent, opened, { api, storage, now })
   } catch (error) {
-    if (error instanceof TicketRefusal && error.reason !== 'NOT_ON_NETWORK') forgetCadetRedemption(device, storage)
+    if (error instanceof TicketRefusal && error.endsRegistration(Boolean(ownSpend))) forgetCadetRedemption(device, storage)
     if (!existing && !await readCadetRedemption(device)) storage.removeItem(CADET_VAULT_STORAGE_KEY)
     throw error
   }
@@ -146,7 +146,7 @@ export async function resumeCadetRedemption(input: { passphrase: string } | Unlo
     const opened = await openCadetTicket(pending.code, { api, now, ownSpend: 'txid' in pending ? pending.txid : undefined })
     return await finishCadetRedemption(device, pending, opened, { api, storage, now })
   } catch (error) {
-    if (error instanceof TicketRefusal && error.reason !== 'NOT_ON_NETWORK') forgetCadetRedemption(device, storage)
+    if (error instanceof TicketRefusal && error.endsRegistration('txid' in pending)) forgetCadetRedemption(device, storage)
     throw error
   }
 }

@@ -1,5 +1,5 @@
 import { Transaction } from '@bsv/sdk'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { unitAnchorAddress } from '../blockchain/anchor'
 import { decodeArgusRecords } from '../chain/codec'
 import { FakeChain } from '../chain/fakeChain'
@@ -151,6 +151,22 @@ describe('redeeming an admission ticket on a fresh device (ADR 012)', { timeout:
     expect(late.device.record.unit).toBeUndefined()
     expect(Object.keys(late.device.record.secrets).sort()).toEqual(['ecdh', 'signing', 'wallet'])
     expect(await late.options.walletStore.load(late.device.record.walletAddress).then(state => state?.pending ?? [])).toEqual([])
+  })
+
+  it('preserves a signed staff registration past expiry while its accepted transaction is missing from the index', async () => {
+    const ticket = await issue(master, 'Pat Pending', 'SUPPLY_ASSISTANT', chain)
+    const { device, options } = await freshDevice(chain)
+    chain.failNextBroadcasts('ambiguousButAccepted')
+    const pending = await redeemTicket(device, ticket.code, options)
+    expect(pending.status).toBe('PENDING')
+    const afterExpiry = { ...options, now: () => new Date(Date.parse(ticket.expiresAt) + 1) }
+    const history = vi.spyOn(chain, 'unconfirmedHistory').mockResolvedValue([])
+    const sends = chain.requestCount.broadcast
+    try {
+      await expect(resumeTicketRedemption(device, afterExpiry)).rejects.toThrow(/waiting for confirmation/i)
+      expect(chain.requestCount.broadcast).toBe(sends)
+    } finally { history.mockRestore() }
+    expect(await resumeTicketRedemption(device, afterExpiry)).toMatchObject({ status: 'ACTIVE', txid: pending.txid })
   })
 
   it('waits for a conflict to be indexed and recognizes this phone’s already accepted redemption', async () => {
