@@ -92,6 +92,30 @@ describe('recovering a cancelled shared count', () => {
     }
   })
 
+  it('keeps old permitted cancellations recoverable only with evidence of their pre-policy block', async () => {
+    const { replicas: [officer, second], authorization, root, identities, provider, medium } = await countingUnit()
+    await authorization.acceptCredential(await issueCredential(root, { subjectPublicIdentity: await identities[1].getPublicIdentity(),
+      role: 'SUPPLY_ASSISTANT', credentialVersion: 2, permissions: [...ROLE_PERMISSIONS.SUPPLY_ASSISTANT, 'inventory.adjust'], issuedAt: at(1) }))
+    await officer.contributeCount('s', { itemId: medium }, 6)
+    await exchange(officer, second)
+    const cancel = await forge(identities[1], { eventType: 'COUNT_SESSION_CANCELLED', entityId: 's', eventId: 'legacy', clock: 20, payload: { reason: '' } })
+    const mined = { syncStatus: 'SYNCHRONIZED', auditStatus: 'CONFIRMED', transactionId: 'old-tx', blockHeight: 1772806 } as const
+    await officer.receiveMany([cancel], {}, { legacy: mined })
+    // A later confirmation or a user-supplied old date alone does not qualify.
+    await second.receiveMany([cancel], {}, { legacy: { ...mined, blockHeight: 1772807 } })
+    expect((await second.snapshot()).countSessions[0].status).toBe('ACTIVE')
+    Object.assign(provider, { deliveryStatus: async () => ({ legacy: mined }) })
+    await second.refreshDelivery(['legacy'])
+    for (const replica of [officer, second]) {
+      await replica.rebuildNow()
+      expect((await replica.snapshot()).countSessions[0]).toMatchObject({ status: 'CANCELLED', totals: { [medium]: 6 },
+        cancellation: { eventId: 'legacy', reason: 'No reason was recorded.' } })
+    }
+    await officer.restoreCountSession('s', 'legacy')
+    await exchange(officer, second)
+    expect((await second.snapshot()).countSessions[0]).toMatchObject({ status: 'ACTIVE', totals: { [medium]: 6 } })
+  })
+
   it('requires an officer role even for an assistant with signed adjustment access, and requires a cancellation reason', async () => {
     const { replicas: [officer, assistant], authorization, root, identities } = await countingUnit()
     const actor = await identities[1].getPublicIdentity()

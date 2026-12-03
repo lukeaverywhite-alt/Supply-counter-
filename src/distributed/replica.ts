@@ -2,7 +2,7 @@ import { isCountOfficer, ticketRuleViolation, type AuthorizationService } from '
 import { canonicalize, sha256 } from './canonical'
 import { applyDelivery, isVerified, sameDelivery, type EventDelivery } from './delivery'
 import type { ArgusIdentityProvider } from '../identity/identity'
-import type { ArgusPermission, ArgusRole, AuthorityCredential, AuthorityRevocation, CalendarEventProjection, CalendarFieldRevisions, CalendarScalarField, CalendarTaskProjection, CatalogItemProjection, NsLevel, SupplyEventKind, ConflictRecord, CountAssignment, CountObservation, CountSessionProjection, DistributedEventType, InventoryProjection, NoticeAudience, MissingIssueLine, SignedArgusEvent, SupplyTransactionLine, UnsignedArgusEvent, CountCorrection } from './types'
+import type { ArgusPermission, ArgusRole, AuthorityCredential, AuthorityRevocation, CalendarEventProjection, CalendarFieldRevisions, CalendarScalarField, CalendarTaskProjection, CatalogItemProjection, NsLevel, SupplyEventKind, ConflictRecord, CountAssignment, CountObservation, CountSessionProjection, DistributedEventType, InventoryProjection, NoticeAudience, MissingIssueLine, SignedArgusEvent, SupplyTransactionLine, StoredEvent, UnsignedArgusEvent, CountCorrection } from './types'
 import type { ArgusRepository, RepositoryState } from '../storage/repository'
 import type { EventSyncProvider } from '../sync/mock'
 import type { BundleVersionProjection, CadetProjection, ConflictOutcome, ConflictShortfall, CurrentPropertyLine, RecordCorrectionKind, ReturnCondition, StillNeededProjection } from './types'
@@ -15,6 +15,21 @@ import type { CadetTicketIssuedFact, KeyGrantRecord, TicketCancelledFact, Ticket
 import { channelAddress } from '../blockchain/anchor'
 import { newChannelKey } from '../unit/envelope'
 import { cadetViewFrom } from './cadetView'
+
+// Last observed BSV testnet block before the officer-only cancellation policy shipped.
+// A signed timestamp or an old app version alone cannot prove that an action predates this policy.
+const LAST_LEGACY_COUNT_BLOCK = 1_772_806
+function isHistoricalCancellation(record: StoredEvent | undefined) {
+  return !!record && record.event.eventType === 'COUNT_SESSION_CANCELLED' && !!record.transactionId &&
+    isVerified(record) && (record.blockHeight ?? Infinity) <= LAST_LEGACY_COUNT_BLOCK
+}
+
+/** A historical confirmation gained or lost can change the effective count policy on replay. */
+function updateDelivery(record: StoredEvent, report: EventDelivery) {
+  const historical = isHistoricalCancellation(record)
+  applyDelivery(record, report)
+  return historical !== isHistoricalCancellation(record)
+}
 
 const PERMISSION_FOR: Partial<Record<DistributedEventType, ArgusPermission>> = {
   INVENTORY_ITEM_CREATED: 'inventory.create', INVENTORY_ITEM_UPDATED: 'inventory.adjust', INVENTORY_RECEIVED: 'inventory.adjust',
@@ -767,14 +782,16 @@ export class ArgusReplica {
         const session = state.countSessions.find(s => s.sessionId === event.entityId)
         const signer = this.authorization.credentialFor(event.actorPublicIdentity, event.timestamp)
         const member = state.members.find(person => person.publicIdentity === event.actorPublicIdentity)
-        if (!isCountOfficer(signer?.role) || (member?.roleChangedAt && !isCountOfficer(member.role))) throw new Error('Only a Supply Officer, Instructor or Master with stock adjustment access can cancel or restore counts.')
+        const historical = event.eventType === 'COUNT_SESSION_CANCELLED' &&
+          isHistoricalCancellation(state.events.find(record => record.event.eventId === event.eventId))
+        if (!historical && (!isCountOfficer(signer?.role) || (member?.roleChangedAt && !isCountOfficer(member.role)))) throw new Error('Only a Supply Officer, Instructor or Master with stock adjustment access can cancel or restore counts.')
         if (event.eventType === 'COUNT_SESSION_CANCELLED') {
           if (!session || session.status === 'CANCELLED' || session.status === 'RECONCILED') throw new Error('Count session cannot be cancelled.')
           if (event.payload.restoredEventId !== session.restoredEventId) throw new Error('The count was restored after this cancellation was prepared. Sync and review it again.')
           const reason = event.payload.reason
-          if (typeof reason !== 'string' || !reason.trim() || reason.length > 500) throw new Error('Give a cancellation reason of 1–500 characters.')
+          if (!historical && (typeof reason !== 'string' || !reason.trim() || reason.length > 500)) throw new Error('Give a cancellation reason of 1–500 characters.')
           session.status = 'CANCELLED'
-          session.cancellation = { by: event.actorPublicIdentity, at: event.timestamp, eventId: event.eventId, reason: reason.trim() }
+          session.cancellation = { by: event.actorPublicIdentity, at: event.timestamp, eventId: event.eventId, reason: typeof reason === 'string' && reason.trim() ? reason.trim() : 'No reason was recorded.' }
         } else {
           if (!session || session.status !== 'CANCELLED' || !session.cancellation || session.cancellation.eventId !== event.payload.cancellationId) throw new Error('This cancellation is no longer current. Sync and review the count.')
           session.observations = observationsAt(session.observations)
@@ -1392,16 +1409,40 @@ export class ArgusReplica {
   /**
    * Batch receive for chain pages: every signature is checked, invalid ones are quarantined, and the rest are folded in one transaction.
    * `delivery` (from the provider) says where each record really stands — a record of ours still queued in the ledger stays QUEUED after a restart;
-   * without it a pulled record is assumed SYNCHRONIZED. Delivery is device metadata only and never changes the fold.
+   * without it a pulled record is assumed SYNCHRONIZED. Confirmed pre-policy cancellations use the block evidence to retain their original authority rules.
    */
   async receiveMany(events: SignedArgusEvent[], transactionIds: Record<string, string> = {}, delivery: Record<string, EventDelivery> = {}) {
     const valid: SignedArgusEvent[] = [], invalid: Array<{ eventId: string; reason: string }> = []
     for (const event of events) { try { await this.verify(event); valid.push(event) } catch (error) { invalid.push({ eventId: event?.eventId ?? 'unknown', reason: error instanceof Error ? error.message : 'Remote event was rejected.' }) } }
     await this.repository.transaction(state => {
       const known = new Map(state.events.map(record => [record.event.eventId, record]))
-      const accepted = valid.filter(event => { const existing = known.get(event.eventId); if (!existing) return true; if (canonicalize(existing.event) !== canonicalize(event)) { invalid.push({ eventId: event.eventId, reason: 'Event ID collision detected.' }); return false } if (delivery[event.eventId]) applyDelivery(existing, delivery[event.eventId]); else { if (existing.syncStatus !== 'SYNCHRONIZED') existing.syncStatus = 'SYNCHRONIZED'; if (transactionIds[event.eventId]) existing.transactionId = transactionIds[event.eventId] } return false })
-      this.integrate(state, accepted, { syncStatus: 'SYNCHRONIZED' })
-      for (const event of accepted) { const record = state.events.find(candidate => candidate.event.eventId === event.eventId); if (!record) continue; if (delivery[event.eventId]) applyDelivery(record, delivery[event.eventId]); else if (transactionIds[event.eventId]) record.transactionId = transactionIds[event.eventId] }
+      let historyChanged = false
+      const noteDelivery = (record: StoredEvent) => {
+        const id = record.event.eventId
+        const report = delivery[id]
+        if (report) {
+          if (updateDelivery(record, report)) historyChanged = true
+        } else {
+          record.syncStatus = 'SYNCHRONIZED'
+          if (transactionIds[id]) record.transactionId = transactionIds[id]
+        }
+      }
+      const accepted = valid.filter(event => {
+        const existing = known.get(event.eventId)
+        if (!existing) return true
+        if (canonicalize(existing.event) !== canonicalize(event)) {
+          invalid.push({ eventId: event.eventId, reason: 'Event ID collision detected.' })
+        } else noteDelivery(existing)
+        return false
+      })
+      const fresh = this.integrate(state, accepted, { syncStatus: 'SYNCHRONIZED' })
+      const freshIds = new Set(fresh.map(event => event.eventId))
+      if (freshIds.size) {
+        for (const record of state.events) {
+          if (freshIds.has(record.event.eventId)) noteDelivery(record)
+        }
+      }
+      if (historyChanged) this.rebuild(state)
       for (const item of invalid) if (!state.quarantine.some(existing => existing.eventId === item.eventId && existing.reason === item.reason)) state.quarantine.push({ ...item, receivedAt: new Date().toISOString() })
     })
     return { accepted: valid.length, rejected: invalid.length }
@@ -1436,7 +1477,7 @@ export class ArgusReplica {
   }
   /**
    * Re-reads where records stand on their way to the chain (queued, publishing, broadcast, mined,
-   * rolled back) from the provider. Only per-device metadata changes: the fold is never re-run.
+   * rolled back) from the provider. Only a change to evidence for a pre-policy cancellation requires a replay.
    * Without eventIds, every record not yet verified in a block is refreshed.
    */
   async refreshDelivery(eventIds?: string[]) {
@@ -1445,7 +1486,14 @@ export class ArgusReplica {
     if (!candidates.length) return
     const delivery = await this.provider.deliveryStatus(candidates.map(record => record.event.eventId)).catch(() => ({} as Record<string, EventDelivery>))
     if (candidates.every(record => !delivery[record.event.eventId] || sameDelivery(record, delivery[record.event.eventId]))) return
-    await this.repository.transaction(state => { for (const record of state.events) { const report = delivery[record.event.eventId]; if (report) applyDelivery(record, report) } })
+    await this.repository.transaction(state => {
+      let historyChanged = false
+      for (const record of state.events) {
+        const report = delivery[record.event.eventId]
+        if (report && updateDelivery(record, report)) historyChanged = true
+      }
+      if (historyChanged) this.rebuild(state)
+    })
   }
   async snapshot() { return this.repository.snapshot() }
 }

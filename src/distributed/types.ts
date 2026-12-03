@@ -62,7 +62,7 @@ export type UnsignedArgusEvent = {
 export type SignedArgusEvent = UnsignedArgusEvent & { signature: string }
 
 export type AuditDeliveryStatus = 'NOT_SUBMITTED' | 'PENDING' | 'BROADCAST' | 'CONFIRMED' | 'PROOF_VERIFIED' | 'FAILED'
-/** syncStatus, auditStatus, transactionId, blockHeight and lastError are this device's delivery metadata (see distributed/delivery.ts); only `event` is ever folded. */
+/** syncStatus, auditStatus, transactionId, blockHeight and lastError are this device's delivery metadata (see distributed/delivery.ts); a verified pre-policy block also establishes when historical count cancellation rules apply. */
 export type StoredEvent = { event: SignedArgusEvent; syncStatus: LocalSyncStatus; auditStatus: AuditDeliveryStatus; receivedAt: string; transactionId?: string; blockHeight?: number; lastError?: string }
 export type OutboxRecord = { eventId: string; attempts: number; status: 'QUEUED' | 'SYNCING' | 'FAILED'; lastError?: string }
 /**
