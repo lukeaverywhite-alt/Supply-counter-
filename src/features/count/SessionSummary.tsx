@@ -1,4 +1,4 @@
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import { AlertTriangle, History } from 'lucide-react'
 import type { CountSessionProjection, InventoryProjection } from '../../distributed/types'
 import { LIFECYCLE_LABEL, LIFECYCLE_TONE, countLifecycle, countedRows, initials, lateWork, lateWorkText, relativeTime, signed, useNow } from './countModel'
@@ -176,33 +176,52 @@ export function FinalizedSummary({
 }
 
 /** Every finished count with its lifecycle label, newest first. */
-export function CountHistory({ sessions, memberName }: { sessions: CountSessionProjection[]; memberName: (publicIdentity: string) => string }) {
+export function CountHistory({ sessions, inventory, memberName, restore }: {
+  sessions: CountSessionProjection[]
+  inventory: InventoryProjection[]
+  memberName: (publicIdentity: string) => string
+  restore?: (sessionId: string, cancellationId: string) => Promise<void>
+}) {
   const now = useNow()
-  const finished = sessions
-    .filter(session => session.status === 'RECONCILED' || session.status === 'CANCELLED')
-    .sort((a, b) => (b.reconciledAt ?? b.createdAt ?? '').localeCompare(a.reconciledAt ?? a.createdAt ?? ''))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const finished = sessions.filter(session => session.status === 'RECONCILED' || session.status === 'CANCELLED')
+    .sort((a, b) => (b.reconciledAt ?? b.cancellation?.at ?? b.createdAt ?? '').localeCompare(a.reconciledAt ?? a.cancellation?.at ?? a.createdAt ?? ''))
   if (!finished.length) return null
+  async function reopen(session: CountSessionProjection) {
+    if (!restore || !session.cancellation || busy) return
+    setBusy(true); setError('')
+    try { await restore(session.sessionId, session.cancellation.eventId) }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not restore the count. Sync and try again.') }
+    finally { setBusy(false) }
+  }
   return (
-    <details className="table-card count-history">
+    <details className="table-card count-history" open={finished.some(entry => entry.status === 'CANCELLED')}>
       <summary>Earlier counts ({finished.length})</summary>
       <ul aria-label="Earlier counts">
         {finished.map(session => {
           const lifecycle = countLifecycle(session)
+          const rows = countedRows(session, inventory).filter(row => Object.hasOwn(session.totals, row.itemId))
           return (
             <li key={session.sessionId}>
               <span>
                 <b>{session.scope}</b>
-                <small>
-                  {lifecycle === 'RECONCILED'
-                    ? `Finalized${session.reconciledBy ? ` by ${memberName(session.reconciledBy)}` : ''} ${relativeTime(session.reconciledAt, now)}`
-                    : `Started ${relativeTime(session.createdAt, now)} · no stock changed`}
-                </small>
+                <small>{lifecycle === 'RECONCILED'
+                  ? `Finalized${session.reconciledBy ? ` by ${memberName(session.reconciledBy)}` : ''} ${relativeTime(session.reconciledAt, now)}`
+                  : session.cancellation ? `Cancelled by ${memberName(session.cancellation.by)} · ${new Date(session.cancellation.at).toLocaleString()} · ${session.cancellation.reason}` : 'Cancelled · no stock changed'}</small>
+                {session.status === 'CANCELLED' && <details>
+                  <summary>Review saved tallies ({plural(rows.length, 'size')})</summary>
+                  {rows.length ? <dl>{rows.map(row => <div key={row.itemId}><dt>{row.label}</dt><dd>{row.total}</dd></div>)}</dl> : <p>No tallies are recorded on this device yet. Sync any phones used for counting.</p>}
+                  {session.lateEventIds.length > 0 && <p>Restoring also includes saved contributions or corrections received after the count closed.</p>}
+                </details>}
+                {session.status === 'CANCELLED' && restore && session.cancellation && <button type="button" className="secondary-button" disabled={busy} onClick={() => void reopen(session)}>Restore count</button>}
               </span>
               <em className={`status-badge ${LIFECYCLE_TONE[lifecycle]}`}>{LIFECYCLE_LABEL[lifecycle]}</em>
             </li>
           )
         })}
       </ul>
+      {error && <p role="alert">{error}</p>}
     </details>
   )
 }

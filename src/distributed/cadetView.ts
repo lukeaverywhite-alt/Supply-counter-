@@ -1,4 +1,4 @@
-import { cadetLabel } from '../stage3/domain'
+import { cadetLabel, oxfordSizeCard } from '../stage3/domain'
 import type { RepositoryState } from '../storage/repository'
 import type { CadetView } from './types'
 
@@ -19,7 +19,7 @@ export function cadetViewFrom(state: Pick<RepositoryState, 'cadets' | 'stillNeed
     cadetId: cadet.cadetId,
     cadetCode: cadetLabel(cadet),
     fullName: cadet.fullName,
-    sizes: { ...cadet.sizes },
+    sizes: { ...oxfordSizeCard(cadet.sizes) },
     have: cadet.currentProperty.map(line => ({ itemId: line.itemId, label: line.label, size: line.variant, quantity: line.quantity, issuedAt: line.issuedAt })),
     stillNeeded: needs.filter(need => isOpen(need.status) && need.quantityNeeded > need.quantityFulfilled).map(need => { const size = need.size ?? sizeOf(need.itemId); return { label: need.displayLabel, ...(size ? { size } : {}), quantity: need.quantityNeeded - need.quantityFulfilled } }),
     version: cadet.version + needs.reduce((total, need) => total + need.version, 0),

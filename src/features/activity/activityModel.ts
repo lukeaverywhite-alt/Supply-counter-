@@ -109,6 +109,8 @@ export function describeActivity(projection: Projection, record: StoredEvent, me
       return { title: `Sent count ${count(event.entityId)} back for recounting`, record: { kind: 'Count', label: count(event.entityId) } }
     case 'COUNT_SESSION_RECONCILED':
       return { title: `Finalized count ${count(event.entityId)} — on-hand updated`, record: { kind: 'Count', label: count(event.entityId) } }
+    case 'COUNT_SESSION_RESTORED':
+      return { title: `Restored count ${count(event.entityId)} with its saved tallies`, record: { kind: 'Count', label: count(event.entityId) } }
     case 'COUNT_SESSION_CANCELLED':
       return { title: `Cancelled count ${count(event.entityId)}`, record: { kind: 'Count', label: count(event.entityId) } }
     case 'AUTHORITY_GRANTED': {

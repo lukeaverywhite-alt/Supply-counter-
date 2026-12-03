@@ -151,3 +151,9 @@
 .count-assign > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 0.8125rem; font-weight: 700; color: var(--color-text-secondary); }
 .count-assign > p { margin: 4px 0 8px; font-size: 0.75rem; color: var(--color-text-muted); }
 .count-assign select { width: 100%; min-height: 44px; font-size: 1rem; background: var(--color-bg-input); color: var(--color-text-primary); }
+
+.count-history li details { margin-block: .5rem; }
+.count-history li details summary { padding: .25rem 0; }
+.count-history dl { margin: .4rem 0; }
+.count-history dl > div { display: flex; gap: 1rem; justify-content: space-between; }
+.count-history dd { margin: 0; font-variant-numeric: tabular-nums; }

@@ -60,7 +60,8 @@ conflict is deterministic (every device sees the same one) and is resolved with 
 
 ### Counting rules
 
-* A **shared count** (Count tab) is open until an officer finalizes or cancels it.
+* A **shared count** stays open until submitted, finalized or explicitly cancelled. Cancellation and restoration require a Supply Officer, Instructor or Master with signed stock adjustment permission. Each replica validates the signer and records the cancellation reason.
+* Restore targets the specific cancellation on the original session. Replaying its saved observations includes offline contributions, corrected amounts and recounts once. Restoring changes no on-hand quantities. A new cancellation after restoration must refer to that restoration.
 * Each person’s “Add my count” is an immutable contribution; contributions **add up** per size.
   People fix their own mistakes with an append-only correction.
 * **Finalize** (Supply Officer / Master) freezes exactly the contributions that device has seen and

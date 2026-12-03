@@ -6,6 +6,8 @@ import type { ArgusPermission, ArgusRole, AuthorityCredential, AuthorityRevocati
 import { parseTicketRedeemedFact } from '../private-sync/schema'
 import type { TicketInvitation, TicketRedeemedFact } from '../private-sync/types'
 
+export const isCountOfficer = (role?: ArgusRole) => role === 'MASTER' || role === 'INSTRUCTOR' || role === 'SUPPLY_OFFICER'
+
 export const ROLE_PERMISSIONS: Record<ArgusRole, readonly ArgusPermission[]> = {
   MASTER: ['inventory.read', 'inventory.issue', 'inventory.return', 'inventory.count', 'inventory.adjust', 'inventory.create', 'cadets.read', 'cadets.manage', 'calendar.read', 'calendar.write', 'bundles.read', 'bundles.manage', 'audit.read', 'conflicts.resolve', 'users.authorize', 'users.revoke', 'users.manageRoles', 'cadets.admit', 'notices.send'],
   INSTRUCTOR: ['inventory.read', 'inventory.issue', 'inventory.return', 'inventory.count', 'cadets.read', 'calendar.read', 'audit.read', 'cadets.admit', 'notices.send'],
