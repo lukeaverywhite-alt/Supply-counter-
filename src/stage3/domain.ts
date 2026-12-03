@@ -86,13 +86,25 @@ const catalogIdFor = (label: string) => `catalog:${label.toLowerCase().replace(/
  * SIZE_SCHEMES) and quantities come only from real counts and receipts. Every device starts
  * from this same constant, so catalog IDs agree everywhere without publishing anything.
  */
-const genesis = (name: string, category: string, sizeScheme?: string): CatalogItemProjection => ({ catalogId: catalogIdFor(name), name, category, niin: '', sized: !UNSIZED.includes(name), ...(sizeScheme && !UNSIZED.includes(name) ? { sizeScheme } : {}), countIncrement: 1, active: true, origin: 'GENESIS', version: 1, appliedEventIds: [] })
+const genesis = (name: string, category: string, sizeScheme?: string, catalogId = catalogIdFor(name)): CatalogItemProjection => ({ catalogId, name, category, niin: '', sized: !UNSIZED.includes(name), ...(sizeScheme && !UNSIZED.includes(name) ? { sizeScheme } : {}), countIncrement: 1, active: true, origin: 'GENESIS', version: 1, appliedEventIds: [] })
+export const FEMALE_OXFORD_ID = 'catalog:black-oxfords'
+export const MALE_OXFORD_ID = 'catalog:male-black-oxfords'
+export const FEMALE_OXFORD_NAME = 'Female Black Oxfords'
+export const MALE_OXFORD_NAME = 'Male Black Oxfords'
+
+/** The unqualified entry on older cadet size cards referred to the original N/M/W shoe. */
+export function oxfordSizeCard(sizes: Record<string, string>) {
+  if (!Object.hasOwn(sizes, 'Black Oxfords')) return sizes
+  const { 'Black Oxfords': legacy, ...current } = sizes
+  return { ...current, [FEMALE_OXFORD_NAME]: current[FEMALE_OXFORD_NAME] ?? legacy }
+}
+
 export const GENESIS_CATALOG: CatalogItemProjection[] = [
   genesis('Male Khaki Shirt', 'NSU', 'shirt-neck'), genesis('Black Trousers', 'NSU', 'trouser'), genesis('Khaki Overblouse', 'NSU', 'female-coat'), genesis('Black Slacks', 'NSU', 'trouser'),
   genesis('Garrison Cap', 'Covers', 'cap'), genesis('Khaki Ball Cap', 'Covers', 'unisex-alpha'),
   genesis('White Dress Shirt', 'SDB', 'shirt-neck'), genesis('Male SDB Jacket', 'SDB', 'male-coat'), genesis('Female SDB Jacket', 'SDB', 'female-coat'),
   genesis('Black Belt', 'Accessories'), genesis('Buckle', 'Accessories'), genesis('Necktie', 'Accessories'), genesis('Neck Tabs', 'Accessories'),
-  genesis('Black Socks', 'Footwear', 'unisex-alpha'), genesis('Black Oxfords', 'Footwear', 'shoe-men'), genesis('Pumps', 'Footwear', 'shoe-women'),
+  genesis('Black Socks', 'Footwear', 'unisex-alpha'), genesis(FEMALE_OXFORD_NAME, 'Footwear', 'shoe-women', FEMALE_OXFORD_ID), genesis(MALE_OXFORD_NAME, 'Footwear', 'shoe-men', MALE_OXFORD_ID), genesis('Pumps', 'Footwear', 'shoe-women'),
   genesis('Gold PT Shirt', 'PT', 'unisex-alpha'), genesis('PT Shorts', 'PT', 'unisex-alpha'),
   genesis('Tracksuit Top', 'Drill', 'unisex-alpha'), genesis('Tracksuit Bottom', 'Drill', 'unisex-alpha'),
   genesis('Khaki Shirt', 'BLT', 'unisex-alpha'), genesis('Khaki Trousers', 'BLT', 'trouser'), genesis('Khaki Belt', 'BLT'), genesis('Brass Buckle', 'BLT'), genesis('Platoon Shirt', 'BLT', 'unisex-alpha'),
@@ -100,11 +112,11 @@ export const GENESIS_CATALOG: CatalogItemProjection[] = [
 /** Unsized genesis items start with their single variant so they can be counted immediately. */
 export const oneSizeVariantId = (catalogId: string) => `${catalogId}:one-size`
 export const GENESIS_INVENTORY: InventoryProjection[] = GENESIS_CATALOG.filter(item => !item.sized).map(item => ({ entityId: oneSizeVariantId(item.catalogId), catalogId: item.catalogId, name: item.name, category: item.category, variant: ONE_SIZE_LABEL, niin: '', onHand: 0, issued: 0, countIncrement: 1, active: true, version: 0, appliedEventIds: [] }))
-const line = (bundle: string, label: string, order: number, required = true): BundleLineProjection => ({ lineId: `${bundle}:${order}`, catalogId: catalogIdFor(label), displayLabel: label, required, supportsSizing: !UNSIZED.includes(label), defaultQuantity: 1, order })
+const line = (bundle: string, label: string, order: number, required = true): BundleLineProjection => ({ lineId: `${bundle}:${order}`, catalogId: label === FEMALE_OXFORD_NAME ? FEMALE_OXFORD_ID : catalogIdFor(label), displayLabel: label, required, supportsSizing: !UNSIZED.includes(label), defaultQuantity: 1, order })
 const preset = (bundleId: string, displayName: string, genderApplicability: CadetGender | 'Any', purpose: string, names: Array<string | [string, boolean]>): BundleVersionProjection => ({ bundleId, displayName, genderApplicability, purpose, lines: names.map((entry, i) => line(bundleId, typeof entry === 'string' ? entry : entry[0], i, typeof entry === 'string' ? true : entry[1])), active: true, version: 1, createdAt: '2026-09-11T00:00:00.000Z', actorPublicIdentity: 'factory:argus-stage3a', eventId: `factory:${bundleId}:v1` })
 export const FACTORY_BUNDLES = [
-  preset('bundle-male-nsu', 'Male NSU', 'Male', 'NSU', ['Male Khaki Shirt','Black Trousers','Garrison Cap','Black Belt','Buckle','White Dress Shirt','Black Socks','Black Oxfords']),
-  preset('bundle-female-nsu', 'Female NSU', 'Female', 'NSU', ['Khaki Overblouse','Black Slacks','Garrison Cap','Black Oxfords','Pumps']),
+  preset('bundle-male-nsu', 'Male NSU', 'Male', 'NSU', ['Male Khaki Shirt','Black Trousers','Garrison Cap','Black Belt','Buckle','White Dress Shirt','Black Socks',MALE_OXFORD_NAME]),
+  preset('bundle-female-nsu', 'Female NSU', 'Female', 'NSU', ['Khaki Overblouse','Black Slacks','Garrison Cap',FEMALE_OXFORD_NAME,'Pumps']),
   preset('bundle-male-sdb', 'Male SDB', 'Male', 'SDB', ['Male SDB Jacket','Necktie',['White Dress Shirt', false]]),
   preset('bundle-female-sdb', 'Female SDB', 'Female', 'SDB', ['Female SDB Jacket','Neck Tabs','White Dress Shirt']),
   preset('bundle-pt', 'PT', 'Any', 'PT', ['Gold PT Shirt','PT Shorts','Khaki Ball Cap']),

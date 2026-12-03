@@ -50,7 +50,7 @@ describe('inventory statuses: Count Due', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Count due (6)' }))
     expect(rowNames()).toEqual(['Black Belt', 'Buckle', 'Necktie', 'Neck Tabs', 'Khaki Belt', 'Brass Buckle'])
     fireEvent.click(screen.getByRole('button', { name: 'Count due (6)' }))
-    expect(within(catalogList()).getAllByRole('button')).toHaveLength(25)
+    expect(within(catalogList()).getAllByRole('button')).toHaveLength(26)
 
     fireEvent.click(row('PT Shorts'))
     const drawer = screen.getByRole('dialog', { name: 'PT Shorts' })
@@ -137,7 +137,7 @@ describe('inventory search', () => {
       ['34-r', ['Male SDB Jacket']],
       ['m', ['PT Shorts']],
       ['7.5 w', ['Pumps']],
-      ['blk ox', ['Black Oxfords']],
+      ['blk ox', ['Female Black Oxfords', 'Male Black Oxfords']],
       ['sdb jkt', ['Male SDB Jacket', 'Female SDB Jacket']],
       ['sdb jkt 34r', ['Male SDB Jacket']],
       ['555 1234', ['Pumps']],
@@ -155,11 +155,11 @@ describe('likely duplicates', () => {
     render(<Harness controller={controller} initial={projection} />)
     fireEvent.click(screen.getByRole('button', { name: 'Add item' }))
     const drawer = screen.getByRole('dialog', { name: 'Add item' })
-    fireEvent.change(within(drawer).getByLabelText('Item name'), { target: { value: 'Blk Oxford' } })
+    fireEvent.change(within(drawer).getByLabelText('Item name'), { target: { value: 'Male Blk Oxford' } })
     const duplicates = within(drawer).getByRole('list', { name: 'Likely duplicates' })
-    expect(duplicates).toHaveTextContent('“Black Oxfords” · Footwear — same name')
-    fireEvent.click(within(duplicates).getByRole('button', { name: 'Open Black Oxfords' }))
-    expect(await screen.findByRole('dialog', { name: 'Black Oxfords' })).toBeInTheDocument()
+    expect(duplicates).toHaveTextContent('“Male Black Oxfords” · Footwear — same name')
+    fireEvent.click(within(duplicates).getByRole('button', { name: 'Open Male Black Oxfords' }))
+    expect(await screen.findByRole('dialog', { name: 'Male Black Oxfords' })).toBeInTheDocument()
     fireEvent.click(screen.getByLabelText('Close panel'))
 
     fireEvent.click(screen.getByRole('button', { name: 'Add item' }))
@@ -169,7 +169,7 @@ describe('likely duplicates', () => {
     expect(within(again).getByRole('list', { name: 'Likely duplicates' })).toHaveTextContent('“PT Shorts” · PT — same name')
     fireEvent.click(within(again).getByRole('button', { name: 'Add item' }))
     expect(await screen.findByRole('dialog', { name: 'Physical Training Short' })).toBeInTheDocument()
-    expect((await controller.project()).catalog).toHaveLength(26)
+    expect((await controller.project()).catalog).toHaveLength(27)
   })
 
   it('warns when a rename makes an item look like another one, and still saves', async () => {

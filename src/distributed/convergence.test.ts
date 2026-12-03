@@ -134,7 +134,7 @@ describe('catalog, sizes and cadet privacy', () => {
   it('starts from a zeroed catalog of the specification items with no sizes and no people', async () => {
     const { replicas: [a] } = await unit(['officer-a'])
     const state = await a.snapshot()
-    expect(state.catalog).toHaveLength(25)
+    expect(state.catalog).toHaveLength(26)
     expect(state.catalog.every(item => item.niin === '')).toBe(true)
     expect(state.inventory.every(item => item.onHand === 0 && item.issued === 0)).toBe(true)
     expect(state.inventory.map(item => item.variant)).toEqual(expect.arrayContaining(['One size']))

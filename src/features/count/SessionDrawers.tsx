@@ -190,7 +190,7 @@ export function CancelCountDrawer({
           <p>{plural(session.observations.length, 'contribution')} so far</p>
         </div>
       </div>
-      <p className="count-drawer-text">Cancelling stops the count for everyone. Contributions stay in the history, and no on-hand quantity changes.</p>
+      <p className="count-drawer-text">Cancelling closes this shared count for everyone. Its tallies stay in Earlier counts, where an authorized officer can restore it. On-hand stock stays the same.</p>
       <div className="field count-field">
         <label htmlFor={`${id}-reason`}>Reason</label>
         <input

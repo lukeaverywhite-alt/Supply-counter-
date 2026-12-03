@@ -18,7 +18,7 @@ export const SIZE_SCHEMES: SizeScheme[] = [
   { id: 'glove', label: 'Glove size', description: 'Supply Manual Table 2-10 (C = cadet, smaller).', sizes: ['5C', '6', '6C', '7', '7C', '8', '9', '10'] },
   { id: 'trouser', label: 'Trousers / slacks (waist + length)', description: 'Waist in inches plus S/R/L length, e.g. 32R.', sizes: range(24, 46, 2).flatMap(waist => ['S', 'R', 'L'].map(length => `${waist}${length}`)) },
   { id: 'shirt-neck', label: 'Dress shirt (neck)', description: 'Neck size in inches.', sizes: range(13, 19, 0.5).map(value => value % 1 ? `${Math.floor(value)} 1/2` : String(value)) },
-  { id: 'shoe-men', label: "Men's shoes (size + width)", description: 'Half sizes 5–15 in N/M/W widths, e.g. 10M.', sizes: range(5, 15, 0.5).flatMap(size => ['N', 'M', 'W'].map(width => `${size}${width}`)) },
+  { id: 'shoe-men', label: "Men's shoes (size + width)", description: 'Men’s half sizes 5–15. Narrow (N), medium (D), wide (E).', sizes: range(5, 15, 0.5).flatMap(size => ['N', 'D', 'E'].map(width => `${size}${width}`)) },
   { id: 'shoe-women', label: "Women's shoes (size + width)", description: 'Half sizes 4–12 in N/M/W widths, e.g. 7.5M.', sizes: range(4, 12, 0.5).flatMap(size => ['N', 'M', 'W'].map(width => `${size}${width}`)) },
 ]
 

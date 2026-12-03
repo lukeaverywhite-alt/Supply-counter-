@@ -1,12 +1,12 @@
-import { ticketRuleViolation, type AuthorizationService } from '../auth/authorization'
+import { isCountOfficer, ticketRuleViolation, type AuthorizationService } from '../auth/authorization'
 import { canonicalize, sha256 } from './canonical'
 import { applyDelivery, isVerified, sameDelivery, type EventDelivery } from './delivery'
 import type { ArgusIdentityProvider } from '../identity/identity'
-import type { ArgusPermission, ArgusRole, AuthorityCredential, AuthorityRevocation, CalendarEventProjection, CalendarFieldRevisions, CalendarScalarField, CalendarTaskProjection, CatalogItemProjection, NsLevel, SupplyEventKind, ConflictRecord, CountAssignment, CountObservation, CountSessionProjection, DistributedEventType, InventoryProjection, NoticeAudience, MissingIssueLine, SignedArgusEvent, SupplyTransactionLine, UnsignedArgusEvent, CountCorrection } from './types'
+import type { ArgusPermission, ArgusRole, AuthorityCredential, AuthorityRevocation, CalendarEventProjection, CalendarFieldRevisions, CalendarScalarField, CalendarTaskProjection, CatalogItemProjection, NsLevel, SupplyEventKind, ConflictRecord, CountAssignment, CountObservation, CountSessionProjection, DistributedEventType, InventoryProjection, NoticeAudience, MissingIssueLine, SignedArgusEvent, SupplyTransactionLine, StoredEvent, UnsignedArgusEvent, CountCorrection } from './types'
 import type { ArgusRepository, RepositoryState } from '../storage/repository'
 import type { EventSyncProvider } from '../sync/mock'
 import type { BundleVersionProjection, CadetProjection, ConflictOutcome, ConflictShortfall, CurrentPropertyLine, RecordCorrectionKind, ReturnCondition, StillNeededProjection } from './types'
-import { FACTORY_BUNDLES, GENESIS_CATALOG, GENESIS_INVENTORY, ONE_SIZE_LABEL, RETURN_CONDITIONS, cadetLabel, generateCadetCode, oneSizeVariantId, returnsToShelf, validateBundle, validateCadet, validateRequirement } from '../stage3/domain'
+import { FACTORY_BUNDLES, FEMALE_OXFORD_ID, FEMALE_OXFORD_NAME, MALE_OXFORD_ID, GENESIS_CATALOG, GENESIS_INVENTORY, ONE_SIZE_LABEL, RETURN_CONDITIONS, cadetLabel, generateCadetCode, oneSizeVariantId, returnsToShelf, validateBundle, validateCadet, validateRequirement } from '../stage3/domain'
 import { normalizeSizeLabel } from '../stage3/sizes'
 import { SUPPLY_EVENT_KINDS, templateFor } from '../stage3/calendar'
 import { stockMovedSince } from '../stage3/inventoryStatus'
@@ -16,12 +16,27 @@ import { channelAddress } from '../blockchain/anchor'
 import { newChannelKey } from '../unit/envelope'
 import { cadetViewFrom } from './cadetView'
 
+// Last observed BSV testnet block before the officer-only cancellation policy shipped.
+// A signed timestamp or an old app version alone cannot prove that an action predates this policy.
+const LAST_LEGACY_COUNT_BLOCK = 1_772_806
+function isHistoricalCancellation(record: StoredEvent | undefined) {
+  return !!record && record.event.eventType === 'COUNT_SESSION_CANCELLED' && !!record.transactionId &&
+    isVerified(record) && (record.blockHeight ?? Infinity) <= LAST_LEGACY_COUNT_BLOCK
+}
+
+/** A historical confirmation gained or lost can change the effective count policy on replay. */
+function updateDelivery(record: StoredEvent, report: EventDelivery) {
+  const historical = isHistoricalCancellation(record)
+  applyDelivery(record, report)
+  return historical !== isHistoricalCancellation(record)
+}
+
 const PERMISSION_FOR: Partial<Record<DistributedEventType, ArgusPermission>> = {
   INVENTORY_ITEM_CREATED: 'inventory.create', INVENTORY_ITEM_UPDATED: 'inventory.adjust', INVENTORY_RECEIVED: 'inventory.adjust',
   CATALOG_ITEM_CREATED: 'inventory.create', CATALOG_ITEM_UPDATED: 'inventory.adjust', CATALOG_SIZES_ADDED: 'inventory.create',
   ITEM_ISSUED: 'inventory.issue', ITEM_RETURNED: 'inventory.return', INVENTORY_COUNT_SUBMITTED: 'inventory.count',
   COUNT_SESSION_CREATED: 'inventory.count', COUNT_CONTRIBUTED: 'inventory.count', COUNT_CORRECTED: 'inventory.count', COUNT_RECOUNTED: 'inventory.count', COUNT_SESSION_SUBMITTED: 'inventory.count',
-  COUNT_SESSION_RECONCILED: 'inventory.adjust', COUNT_SESSION_REOPENED: 'inventory.adjust', COUNT_SESSION_CANCELLED: 'inventory.adjust', RECORD_CORRECTED: 'inventory.adjust', CONFLICT_RESOLVED: 'conflicts.resolve',
+  COUNT_SESSION_RECONCILED: 'inventory.adjust', COUNT_SESSION_REOPENED: 'inventory.adjust', COUNT_SESSION_CANCELLED: 'inventory.adjust', COUNT_SESSION_RESTORED: 'inventory.adjust', RECORD_CORRECTED: 'inventory.adjust', CONFLICT_RESOLVED: 'conflicts.resolve',
   CADET_CREATED: 'cadets.manage', CADET_UPDATED: 'cadets.manage', BUNDLE_CREATED: 'bundles.manage', BUNDLE_UPDATED: 'bundles.manage', BUNDLE_DEACTIVATED: 'bundles.manage',
   STILL_NEEDED_ADDED: 'cadets.manage', STILL_NEEDED_UPDATED: 'cadets.manage', STILL_NEEDED_CANCELLED: 'cadets.manage', STILL_NEEDED_FULFILLED: 'cadets.manage',
   AUTHORITY_GRANTED: 'users.authorize', AUTHORITY_REVOKED: 'users.revoke', ROLE_CHANGED: 'users.manageRoles',
@@ -112,6 +127,17 @@ export class ArgusReplica {
           catalog: structuredClone(this.options.genesisCatalog ? GENESIS_CATALOG : []),
         }
       }
+      // Old units used one Oxford catalog ID with N/M/W widths. Keep its IDs, stock,
+      // assignments and historical transactions, and start the male shoe with no sizes or stock.
+      const oldOxford = state.genesis.catalog.find(item => item.catalogId === FEMALE_OXFORD_ID)
+      const addMaleOxford = oldOxford && !state.genesis.catalog.some(item => item.catalogId === MALE_OXFORD_ID)
+      if (addMaleOxford) {
+        const male = GENESIS_CATALOG.find(item => item.catalogId === MALE_OXFORD_ID)!
+        oldOxford.name = FEMALE_OXFORD_NAME; oldOxford.sizeScheme = 'shoe-women'
+        state.genesis.catalog.push(structuredClone(male))
+        for (const item of state.genesis.inventory) if (item.catalogId === oldOxford.catalogId && item.name === 'Black Oxfords') item.name = oldOxford.name
+      }
+      if (addMaleOxford || state.countSessions.some(session => session.status === 'CANCELLED' && !session.cancellation)) this.rebuild(state)
       if (!state.events.length && !state.inventory.length) state.inventory = structuredClone(state.genesis.inventory)
       if (!state.events.length && !state.catalog.length) state.catalog = structuredClone(state.genesis.catalog)
       for (const source of FACTORY_BUNDLES) if (!state.bundles.some(b => b.bundleId === source.bundleId)) state.bundles.push(factoryBundle(source, state.inventory))
@@ -319,8 +345,14 @@ export class ArgusReplica {
   async cancelCountSession(sessionId: string, reason: string, options: CommandOptions = {}) {
     const session = (await this.repository.snapshot()).countSessions.find(s => s.sessionId === sessionId)
     if (!session || ['RECONCILED', 'CANCELLED'].includes(session.status)) throw new Error('Count session cannot be cancelled.')
+    if (!reason.trim() || reason.length > 500) throw new Error('Give a cancellation reason of 1–500 characters.')
     await this.actor('inventory.adjust', options.timestamp)
-    return this.commit({ eventType: 'COUNT_SESSION_CANCELLED', entityId: sessionId, payload: { reason: reason.trim().slice(0, 500) }, ...options })
+    return this.commit({ eventType: 'COUNT_SESSION_CANCELLED', entityId: sessionId, payload: { reason: reason.trim(), ...(session.restoredEventId && { restoredEventId: session.restoredEventId }) }, ...options })
+  }
+
+  async restoreCountSession(sessionId: string, cancellationId: string, options: CommandOptions = {}) {
+    await this.actor('inventory.adjust', options.timestamp)
+    return this.commit({ eventType: 'COUNT_SESSION_RESTORED', entityId: sessionId, payload: { cancellationId }, ...options })
   }
   private validateCountQuantity(quantity: number) { if (!Number.isInteger(quantity) || quantity < 0 || quantity > MAX_COUNT_QUANTITY) throw new Error(`Count must be a whole number from 0 to ${MAX_COUNT_QUANTITY}.`) }
 
@@ -745,7 +777,36 @@ export class ArgusReplica {
         return
       }
       case 'COUNT_CONTRIBUTED': case 'COUNT_RECOUNTED': case 'COUNT_CORRECTED': case 'COUNT_SESSION_SUBMITTED': case 'COUNT_SESSION_REOPENED': this.applyCountEvent(state, event); return
-      case 'COUNT_SESSION_CANCELLED': { const session = state.countSessions.find(s => s.sessionId === event.entityId); if (!session || session.status === 'RECONCILED') throw new Error('Count session cannot be cancelled.'); session.status = 'CANCELLED'; session.appliedEventIds.push(event.eventId); return }
+      case 'COUNT_SESSION_CANCELLED':
+      case 'COUNT_SESSION_RESTORED': {
+        const session = state.countSessions.find(s => s.sessionId === event.entityId)
+        const signer = this.authorization.credentialFor(event.actorPublicIdentity, event.timestamp)
+        const member = state.members.find(person => person.publicIdentity === event.actorPublicIdentity)
+        const historical = event.eventType === 'COUNT_SESSION_CANCELLED' &&
+          isHistoricalCancellation(state.events.find(record => record.event.eventId === event.eventId))
+        if (!historical && (!isCountOfficer(signer?.role) || (member?.roleChangedAt && !isCountOfficer(member.role)))) throw new Error('Only a Supply Officer, Instructor or Master with stock adjustment access can cancel or restore counts.')
+        if (event.eventType === 'COUNT_SESSION_CANCELLED') {
+          if (!session || session.status === 'CANCELLED' || session.status === 'RECONCILED') throw new Error('Count session cannot be cancelled.')
+          if (event.payload.restoredEventId !== session.restoredEventId) throw new Error('The count was restored after this cancellation was prepared. Sync and review it again.')
+          const reason = event.payload.reason
+          if (!historical && (typeof reason !== 'string' || !reason.trim() || reason.length > 500)) throw new Error('Give a cancellation reason of 1–500 characters.')
+          session.status = 'CANCELLED'
+          session.cancellation = { by: event.actorPublicIdentity, at: event.timestamp, eventId: event.eventId, reason: typeof reason === 'string' && reason.trim() ? reason.trim() : 'No reason was recorded.' }
+        } else {
+          if (!session || session.status !== 'CANCELLED' || !session.cancellation || session.cancellation.eventId !== event.payload.cancellationId) throw new Error('This cancellation is no longer current. Sync and review the count.')
+          session.observations = observationsAt(session.observations)
+          session.status = 'ACTIVE'
+          session.restoredEventId = event.eventId
+          delete session.cancellation
+          delete session.acceptedEventIds
+          delete session.submittedBy
+          delete session.submittedAt
+          delete session.sentBack
+          this.refreshCountSession(session)
+        }
+        session.appliedEventIds.push(event.eventId)
+        return
+      }
       case 'COUNT_SESSION_RECONCILED': this.applyCountReconciliation(state, event); return
       case 'INVENTORY_COUNT_SUBMITTED': { const item = state.inventory.find(i => i.entityId === event.entityId); const counted = event.payload.countedQuantity; if (!item || !Number.isInteger(counted) || Number(counted) < 0) throw new Error('Corrupted count event.'); if (event.baseVersion !== item.version) this.addConflict(state, event, 'Physical count was based on a stale inventory version.'); else { item.onHand = Number(counted); item.version++; item.appliedEventIds.push(event.eventId); item.lastCountedAt = event.timestamp; item.lastCountEventId = event.eventId } return }
       case 'CADET_CREATED': {
@@ -1023,15 +1084,17 @@ export class ArgusReplica {
   private applyCountEvent(state: RepositoryState, event: SignedArgusEvent) {
     const session = state.countSessions.find(s => s.sessionId === event.entityId)
     if (!session) throw new Error('Count session dependency is missing.')
-    if (session.status === 'CANCELLED') throw new Error('Count session is closed.')
-    const frozen = Boolean(session.acceptedEventIds)
+    // An offline tally may arrive after cancellation. Keep it for restoration without changing the archived totals.
+    const cancelled = session.status === 'CANCELLED'
+    if (cancelled && !['COUNT_CONTRIBUTED', 'COUNT_RECOUNTED', 'COUNT_CORRECTED'].includes(event.eventType)) throw new Error('Count session is closed.')
+    const frozen = cancelled || Boolean(session.acceptedEventIds)
     if (event.eventType === 'COUNT_CONTRIBUTED' || event.eventType === 'COUNT_RECOUNTED') {
       const { itemId, quantity } = event.payload, assignmentId = event.payload.assignmentId
       if (typeof itemId !== 'string' || !Number.isInteger(quantity) || Number(quantity) < 0 || Number(quantity) > MAX_COUNT_QUANTITY) throw new Error('Corrupted count contribution.')
       if (assignmentId !== undefined) { const assignment = session.assignments.find(a => a.assignmentId === assignmentId); if (!assignment || assignment.itemId !== itemId) throw new Error('Corrupted count contribution.') }
       else if (!state.inventory.some(item => item.entityId === itemId)) throw new Error('Inventory projection is missing.')
       const supersedes = event.eventType === 'COUNT_RECOUNTED' && Array.isArray(event.payload.supersedesEventIds) ? (event.payload.supersedesEventIds as unknown[]).filter((id): id is string => typeof id === 'string') : []
-      const observation: CountObservation = { eventId: event.eventId, itemId, assignmentId: typeof assignmentId === 'string' ? assignmentId : '', actorPublicIdentity: event.actorPublicIdentity, quantity: Number(quantity), effectiveQuantity: Number(quantity), status: frozen && !session.acceptedEventIds!.includes(event.eventId) ? 'LATE' : 'ACCEPTED', ...(typeof event.payload.note === 'string' ? { note: event.payload.note } : {}), timestamp: event.timestamp, ...(supersedes.length ? { supersedes } : {}) }
+      const observation: CountObservation = { eventId: event.eventId, itemId, assignmentId: typeof assignmentId === 'string' ? assignmentId : '', actorPublicIdentity: event.actorPublicIdentity, quantity: Number(quantity), effectiveQuantity: Number(quantity), status: frozen && !session.acceptedEventIds?.includes(event.eventId) ? 'LATE' : 'ACCEPTED', ...(typeof event.payload.note === 'string' ? { note: event.payload.note } : {}), timestamp: event.timestamp, ...(supersedes.length ? { supersedes } : {}) }
       if (observation.status !== 'LATE') for (const prior of session.observations) if (supersedes.includes(prior.eventId) && prior.status !== 'LATE') prior.status = 'SUPERSEDED'
       session.observations.push(observation)
     } else if (event.eventType === 'COUNT_CORRECTED') {
@@ -1346,16 +1409,40 @@ export class ArgusReplica {
   /**
    * Batch receive for chain pages: every signature is checked, invalid ones are quarantined, and the rest are folded in one transaction.
    * `delivery` (from the provider) says where each record really stands — a record of ours still queued in the ledger stays QUEUED after a restart;
-   * without it a pulled record is assumed SYNCHRONIZED. Delivery is device metadata only and never changes the fold.
+   * without it a pulled record is assumed SYNCHRONIZED. Confirmed pre-policy cancellations use the block evidence to retain their original authority rules.
    */
   async receiveMany(events: SignedArgusEvent[], transactionIds: Record<string, string> = {}, delivery: Record<string, EventDelivery> = {}) {
     const valid: SignedArgusEvent[] = [], invalid: Array<{ eventId: string; reason: string }> = []
     for (const event of events) { try { await this.verify(event); valid.push(event) } catch (error) { invalid.push({ eventId: event?.eventId ?? 'unknown', reason: error instanceof Error ? error.message : 'Remote event was rejected.' }) } }
     await this.repository.transaction(state => {
       const known = new Map(state.events.map(record => [record.event.eventId, record]))
-      const accepted = valid.filter(event => { const existing = known.get(event.eventId); if (!existing) return true; if (canonicalize(existing.event) !== canonicalize(event)) { invalid.push({ eventId: event.eventId, reason: 'Event ID collision detected.' }); return false } if (delivery[event.eventId]) applyDelivery(existing, delivery[event.eventId]); else { if (existing.syncStatus !== 'SYNCHRONIZED') existing.syncStatus = 'SYNCHRONIZED'; if (transactionIds[event.eventId]) existing.transactionId = transactionIds[event.eventId] } return false })
-      this.integrate(state, accepted, { syncStatus: 'SYNCHRONIZED' })
-      for (const event of accepted) { const record = state.events.find(candidate => candidate.event.eventId === event.eventId); if (!record) continue; if (delivery[event.eventId]) applyDelivery(record, delivery[event.eventId]); else if (transactionIds[event.eventId]) record.transactionId = transactionIds[event.eventId] }
+      let historyChanged = false
+      const noteDelivery = (record: StoredEvent) => {
+        const id = record.event.eventId
+        const report = delivery[id]
+        if (report) {
+          if (updateDelivery(record, report)) historyChanged = true
+        } else {
+          record.syncStatus = 'SYNCHRONIZED'
+          if (transactionIds[id]) record.transactionId = transactionIds[id]
+        }
+      }
+      const accepted = valid.filter(event => {
+        const existing = known.get(event.eventId)
+        if (!existing) return true
+        if (canonicalize(existing.event) !== canonicalize(event)) {
+          invalid.push({ eventId: event.eventId, reason: 'Event ID collision detected.' })
+        } else noteDelivery(existing)
+        return false
+      })
+      const fresh = this.integrate(state, accepted, { syncStatus: 'SYNCHRONIZED' })
+      const freshIds = new Set(fresh.map(event => event.eventId))
+      if (freshIds.size) {
+        for (const record of state.events) {
+          if (freshIds.has(record.event.eventId)) noteDelivery(record)
+        }
+      }
+      if (historyChanged) this.rebuild(state)
       for (const item of invalid) if (!state.quarantine.some(existing => existing.eventId === item.eventId && existing.reason === item.reason)) state.quarantine.push({ ...item, receivedAt: new Date().toISOString() })
     })
     return { accepted: valid.length, rejected: invalid.length }
@@ -1390,7 +1477,7 @@ export class ArgusReplica {
   }
   /**
    * Re-reads where records stand on their way to the chain (queued, publishing, broadcast, mined,
-   * rolled back) from the provider. Only per-device metadata changes: the fold is never re-run.
+   * rolled back) from the provider. Only a change to evidence for a pre-policy cancellation requires a replay.
    * Without eventIds, every record not yet verified in a block is refreshed.
    */
   async refreshDelivery(eventIds?: string[]) {
@@ -1399,7 +1486,14 @@ export class ArgusReplica {
     if (!candidates.length) return
     const delivery = await this.provider.deliveryStatus(candidates.map(record => record.event.eventId)).catch(() => ({} as Record<string, EventDelivery>))
     if (candidates.every(record => !delivery[record.event.eventId] || sameDelivery(record, delivery[record.event.eventId]))) return
-    await this.repository.transaction(state => { for (const record of state.events) { const report = delivery[record.event.eventId]; if (report) applyDelivery(record, report) } })
+    await this.repository.transaction(state => {
+      let historyChanged = false
+      for (const record of state.events) {
+        const report = delivery[record.event.eventId]
+        if (report && updateDelivery(record, report)) historyChanged = true
+      }
+      if (historyChanged) this.rebuild(state)
+    })
   }
   async snapshot() { return this.repository.snapshot() }
 }

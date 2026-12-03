@@ -1,4 +1,4 @@
-import { AuthorizationService, ROLE_PERMISSIONS, issueCredential } from '../auth/authorization'
+import { AuthorizationService, ROLE_PERMISSIONS, isCountOfficer, issueCredential } from '../auth/authorization'
 import { MockIdentityProvider } from '../identity/identity'
 import { MemoryRepository, type ArgusRepository } from '../storage/repository'
 import { MockSyncProvider, type EventSyncProvider } from '../sync/mock'
@@ -6,7 +6,7 @@ import type { ArgusIdentityProvider } from '../identity/identity'
 import type { AuditEvent } from '../types'
 import { ArgusReplica } from './replica'
 import type { NoticeAudience, NoticeProjection, AuthorityCredential, AuthorityRevocation, BundleProjection, CalendarEventProjection, PropertyCorrection, RolloverRecord, CadetProjection, CatalogItemProjection, ConflictRecord, CountSessionProjection, InventoryProjection, KeyEpochProjection, TicketProjection, MemberProjection, RecoveryKeyProjection, RejectedEventRecord, StillNeededProjection, StoredEvent, SupplyTransaction } from './types'
-import { cadetReadiness, requirementAvailability } from '../stage3/domain'
+import { cadetReadiness, oxfordSizeCard, requirementAvailability } from '../stage3/domain'
 import { inspectRepository, type IntegrityReport } from '../integrity'
 import { conflictLosers, withConflictStatus } from './delivery'
 
@@ -74,6 +74,7 @@ export class DistributedAppController {
   reopenCountSession(sessionId: string, reason: string) { return this.run(r => r.reopenCountSession(sessionId, reason)) }
   reconcileCountSession(sessionId: string) { return this.run(r => r.reconcileCountSession(sessionId)) }
   finalizeCountSession(sessionId: string) { return this.run(r => r.finalizeCountSession(sessionId)) }
+  restoreCountSession(sessionId: string, cancellationId: string) { return this.run(r => r.restoreCountSession(sessionId, cancellationId)) }
   cancelCountSession(sessionId: string, reason: string) { return this.run(r => r.cancelCountSession(sessionId, reason)) }
   createInventoryItem(input: Omit<InventoryProjection, 'entityId'|'version'|'appliedEventIds'|'issued'>) { return this.run(r => r.createInventoryItem(input)) }
   updateInventoryItem(itemId: string, changes: Parameters<ArgusReplica['updateInventoryItem']>[1]) { return this.run(r => r.updateInventoryItem(itemId, changes)) }
@@ -142,8 +143,9 @@ export class DistributedAppController {
     const outbox = state.events.filter(record => record.syncStatus === 'QUEUED' || record.syncStatus === 'SYNCING' || record.syncStatus === 'FAILED').length
     return {
       actor,
+      countOfficer: this.demo || isCountOfficer(this.authorization?.credentialFor(actor, new Date().toISOString())?.role),
       inventory: state.inventory, catalog: state.catalog, countSessions: state.countSessions,
-      cadets: state.cadets.map(cadet => { const needs = state.stillNeeded.filter(item => item.cadetId === cadet.cadetId); return { ...cadet, propertyCount: cadet.currentProperty.reduce((sum, item) => sum + item.quantity, 0), stillNeededCount: openNeeds.filter(item => item.cadetId === cadet.cadetId).length, readiness: cadetReadiness(needs) } }),
+      cadets: state.cadets.map(cadet => { const needs = state.stillNeeded.filter(item => item.cadetId === cadet.cadetId); return { ...cadet, sizes: oxfordSizeCard(cadet.sizes), propertyCount: cadet.currentProperty.reduce((sum, item) => sum + item.quantity, 0), stillNeededCount: openNeeds.filter(item => item.cadetId === cadet.cadetId).length, readiness: cadetReadiness(needs) } }),
       bundles: state.bundles.map(bundle => ({ ...bundle, mapping: bundleMapping(bundle, state.inventory) })),
       stillNeeded: openNeeds.map(requirement => ({ ...requirement, availability: requirementAvailability(requirement, state.inventory) })),
       transactions: state.transactions, conflicts: state.conflicts, members: state.members, keyEpochs: state.keyEpochs, tickets: state.tickets, notices: noticesNewestFirst(state.notices), ...(state.recoveryKey ? { recoveryKey: state.recoveryKey } : {}), calendar: state.calendar, corrections: state.corrections, rollovers: state.rollovers, rejected: state.rejected, events: withConflictStatus(state.events, conflictLosers(state)), audit: auditFrom(state),
@@ -159,4 +161,4 @@ const noticesNewestFirst = (notices: NoticeProjection[]) => [...notices].sort((a
 export type BundleMapping = { status: 'FULLY_MAPPED'|'PARTIALLY_MAPPED'|'UNMAPPED'; mapped: number; total: number }
 /** A bundle line is ready to issue when its exact SKU exists, or its catalog item has at least one active size. */
 export const bundleMapping = (bundle: BundleProjection, inventory: InventoryProjection[]): BundleMapping => { const current = bundle.versions.find(version => version.version === bundle.currentVersion); const mapped = current?.lines.filter(line => (line.itemId && inventory.some(item => item.entityId === line.itemId)) || (line.catalogId && inventory.some(item => item.catalogId === line.catalogId && item.active))).length ?? 0; const total = current?.lines.length ?? 0; return { status: mapped === total && total > 0 ? 'FULLY_MAPPED' : mapped ? 'PARTIALLY_MAPPED' : 'UNMAPPED', mapped, total } }
-export type ArgusAppProjection = { actor: string; inventory: InventoryProjection[]; catalog: CatalogItemProjection[]; countSessions: CountSessionProjection[]; cadets: Array<CadetProjection & { propertyCount: number; stillNeededCount: number; readiness: ReturnType<typeof cadetReadiness> }>; bundles: Array<BundleProjection & { mapping: BundleMapping }>; stillNeeded: Array<StillNeededProjection & { availability: ReturnType<typeof requirementAvailability> }>; transactions: SupplyTransaction[]; conflicts: ConflictRecord[]; members: MemberProjection[]; keyEpochs: KeyEpochProjection[]; /** Admission tickets as the unit's history shows them (use listTickets for status with days left). */ tickets: TicketProjection[]; recoveryKey?: RecoveryKeyProjection; /** Notices staff sent, newest first (ADR 013). */ notices: NoticeProjection[]; calendar: CalendarEventProjection[]; corrections: PropertyCorrection[]; rollovers: RolloverRecord[]; rejected: RejectedEventRecord[]; events: StoredEvent[]; audit: AuditEvent[]; sync: { mode: 'local'|'remote'; outbox: number; openConflicts: number }; integrity: IntegrityReport }
+export type ArgusAppProjection = { actor: string; countOfficer?: boolean; inventory: InventoryProjection[]; catalog: CatalogItemProjection[]; countSessions: CountSessionProjection[]; cadets: Array<CadetProjection & { propertyCount: number; stillNeededCount: number; readiness: ReturnType<typeof cadetReadiness> }>; bundles: Array<BundleProjection & { mapping: BundleMapping }>; stillNeeded: Array<StillNeededProjection & { availability: ReturnType<typeof requirementAvailability> }>; transactions: SupplyTransaction[]; conflicts: ConflictRecord[]; members: MemberProjection[]; keyEpochs: KeyEpochProjection[]; /** Admission tickets as the unit's history shows them (use listTickets for status with days left). */ tickets: TicketProjection[]; recoveryKey?: RecoveryKeyProjection; /** Notices staff sent, newest first (ADR 013). */ notices: NoticeProjection[]; calendar: CalendarEventProjection[]; corrections: PropertyCorrection[]; rollovers: RolloverRecord[]; rejected: RejectedEventRecord[]; events: StoredEvent[]; audit: AuditEvent[]; sync: { mode: 'local'|'remote'; outbox: number; openConflicts: number }; integrity: IntegrityReport }

@@ -3,7 +3,7 @@ import type { BlockchainAuditJob, UtxoReservation } from '../blockchain/Blockcha
 import { assertRepositoryInvariants } from '../integrity'
 import type { EncryptedArgusEnvelope } from '../private-sync/types'
 
-export const REPOSITORY_SCHEMA_VERSION = 17
+export const REPOSITORY_SCHEMA_VERSION = 18
 export const INDEXED_DB_VERSION = 7
 export const REPLICA_STORE_NAME = 'replica'
 export const REPLICA_STATE_KEY = 'state'

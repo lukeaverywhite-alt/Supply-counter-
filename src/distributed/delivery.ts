@@ -2,8 +2,8 @@ import type { AuditDeliveryStatus, ConflictRecord, LocalSyncStatus, StoredEvent 
 
 /**
  * Where one record stands on its way to the shared ledger, as this device's sync provider knows
- * it (master spec §22). Per-device metadata only: it is never an input to the fold, so it may
- * differ between devices and change after the fact without changing any projection.
+ * it (master spec §22). Verified inclusion before the count-policy cutoff is the only historical
+ * authority check that uses the chain’s block evidence.
  */
 export type EventDelivery = {
   syncStatus: Exclude<LocalSyncStatus, 'CONFLICT'>

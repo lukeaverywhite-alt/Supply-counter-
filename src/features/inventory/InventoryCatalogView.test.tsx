@@ -35,15 +35,15 @@ const summaryCard = (label: string) => screen.getByText(label.toUpperCase(), { s
 const catalogList = () => screen.getByRole('list', { name: 'Catalog items' })
 
 describe('InventoryCatalogView', () => {
-  it('starts from the 25 spec items at zero on hand, with sized items flagged as needing sizes', async () => {
+  it('starts from the 26 catalog items at zero on hand, with sized items flagged as needing sizes', async () => {
     const { controller, projection } = await demo()
     render(<Harness controller={controller} initial={projection} />)
     const rows = within(catalogList()).getAllByRole('button')
-    expect(rows).toHaveLength(25)
+    expect(rows).toHaveLength(26)
     for (const row of rows) expect(row).toHaveAccessibleName(/: 0 on hand,/)
     expect(summaryCard('On hand')).toHaveTextContent('0')
     expect(summaryCard('On hand')).toHaveTextContent('Nothing on hand yet — record a count or receive stock')
-    expect(summaryCard('Items without sizes')).toHaveTextContent('19')
+    expect(summaryCard('Items without sizes')).toHaveTextContent('20')
     expect(screen.getByRole('button', { name: /^PT Shorts:/ })).toHaveTextContent('Sizes not set')
     expect(screen.getByRole('button', { name: /^Buckle:/ })).toHaveTextContent('One size')
 
@@ -52,7 +52,7 @@ describe('InventoryCatalogView', () => {
     fireEvent.change(screen.getByLabelText('Search catalog'), { target: { value: 'nothing-like-this' } })
     expect(screen.getByText('No items match')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
-    expect(within(catalogList()).getAllByRole('button')).toHaveLength(25)
+    expect(within(catalogList()).getAllByRole('button')).toHaveLength(26)
   })
 
   it('adds sizes from the Letter sizes preset, receives stock, renames a size and jumps to counting', async () => {
@@ -110,7 +110,7 @@ describe('InventoryCatalogView', () => {
     expect(screen.getByRole('button', { name: /^PT Shorts:/ })).toHaveAccessibleName('PT Shorts: 5 on hand, 3 sizes, 1 size out')
     expect(summaryCard('On hand')).toHaveTextContent('5')
     expect(summaryCard('Low / out of stock')).toHaveTextContent('1')
-    expect(summaryCard('Items without sizes')).toHaveTextContent('18')
+    expect(summaryCard('Items without sizes')).toHaveTextContent('19')
   })
 
   it('deactivates and reactivates a single size', async () => {
@@ -153,7 +153,7 @@ describe('InventoryCatalogView', () => {
     expect(within(editor).queryByRole('heading', { name: 'Add sizes' })).not.toBeInTheDocument()
     expect(notify).toHaveBeenCalledWith('Rifle Sling added with one size, at 0 on hand.')
     fireEvent.click(within(editor).getByLabelText('Close panel'))
-    expect(within(catalogList()).getAllByRole('button')).toHaveLength(26)
+    expect(within(catalogList()).getAllByRole('button')).toHaveLength(27)
     expect(screen.getByRole('button', { name: /^Rifle Sling:/ })).toHaveAccessibleName('Rifle Sling: 0 on hand, one size, Nothing on hand')
   })
 
@@ -173,7 +173,7 @@ describe('InventoryCatalogView', () => {
     fireEvent.click(within(details).getByRole('button', { name: 'Save details' }))
     await waitFor(() => expect(screen.getByRole('dialog', { name: 'Black Necktie' })).toBeInTheDocument())
     fireEvent.click(screen.getByLabelText('Close panel'))
-    expect(within(catalogList()).getAllByRole('button')).toHaveLength(24)
+    expect(within(catalogList()).getAllByRole('button')).toHaveLength(25)
     const inactive = screen.getByRole('list', { name: 'Inactive catalog items' })
     expect(within(inactive).getByRole('button', { name: /^Black Necktie:/ })).toHaveTextContent('8440-01-000-0001')
     expect(within(inactive).getByRole('button', { name: /^Black Necktie:/ })).toHaveTextContent('Inactive')

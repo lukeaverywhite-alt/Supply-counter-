@@ -8,6 +8,7 @@ import { MockIdentityProvider } from '../../identity/identity'
 import { GENESIS_CATALOG } from '../../stage3/domain'
 import { MemoryRepository } from '../../storage/repository'
 import { MockSyncProvider } from '../../sync/mock'
+import { saveDraftTally } from './countModel'
 import { SharedCountView } from './SharedCountView'
 
 const PT_SHORTS = GENESIS_CATALOG.find(item => item.name === 'PT Shorts')!.catalogId
@@ -103,7 +104,7 @@ describe('count approval (spec §13)', () => {
     const controller = new DistributedAppController()
     const initial = await controller.initialize()
     await controller.addCatalogSizes(PT_SHORTS, ['S', 'M'])
-    const projection = await controller.addCatalogSizes(GENESIS_CATALOG.find(item => item.name === 'Black Oxfords')!.catalogId, ['9M'])
+    const projection = await controller.addCatalogSizes(GENESIS_CATALOG.find(item => item.name === 'Female Black Oxfords')!.catalogId, ['9M'])
     const member = (publicIdentity: string, displayName: string) => ({ publicIdentity, displayName, role: 'SUPPLY_ASSISTANT' as const, credentialId: publicIdentity, issuedAt: '2026-01-01T00:00:00.000Z', admittedBy: 'root', admittedEventId: publicIdentity, status: 'ACTIVE' as const })
     const withMembers = { ...projection, members: [member(initial.actor, 'Me'), member('mock:assistant-lee', 'Cadet Lee')] }
     render(<Harness controller={controller} initial={withMembers} role="SUPPLY_OFFICER" />)
@@ -116,6 +117,32 @@ describe('count approval (spec §13)', () => {
     expect(session.assignments.map(assignment => [assignment.scope, assignment.assignedTo])).toEqual([['PT', 'mock:assistant-lee'], ['PT', 'mock:assistant-lee'], ['Footwear', initial.actor]])
     fireEvent.change(screen.getByLabelText('Search items to count'), { target: { value: 'shorts' } })
     expect(within(screen.getByRole('list', { name: 'Items to count' })).getByRole('button', { name: /PT Shorts/ })).toHaveTextContent('PT · 2 sizes · Assigned to Cadet Assistant')
+  })
+
+  it('restores the selected archived count with its original tallies alongside another open count', async () => {
+    const { officer, assistant, medium } = await unit()
+    await assistant.contributeCount('count', { itemId: medium }, 6)
+    await officer.sync()
+    await officer.cancelCountSession('count', 'Cancelled in error')
+    saveDraftTally('count', medium, 3)
+    const initial = await officer.createCountSession({ sessionId: 'other', scope: 'Other count' })
+    render(<Harness controller={officer} initial={initial} role="SUPPLY_OFFICER" />)
+    const history = screen.getByRole('list', { name: 'Earlier counts' })
+    expect(within(history).getByText(/Cancelled by You/)).toHaveTextContent('Cancelled in error')
+    fireEvent.click(within(history).getByText('Review saved tallies (1 size)'))
+    expect(within(history).getByText('6')).toBeInTheDocument()
+    fireEvent.click(within(history).getByRole('button', { name: 'Restore count' }))
+    expect(await screen.findByRole('heading', { name: 'Spring count' })).toBeInTheDocument()
+    const restored = (await officer.project()).countSessions.find(session => session.sessionId === 'count')!
+    expect(restored.totals[medium]).toBe(6)
+    expect((await officer.project()).inventory.find(item => item.entityId === medium)?.onHand).toBe(0)
+    expect(screen.getByRole('heading', { name: 'Unsubmitted tallies on this phone' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'PT Shorts · M · 3' }))
+    fireEvent.click(screen.getByRole('button', { name: /Add my count/ }))
+    await waitFor(async () => expect((await officer.project()).countSessions.find(session => session.sessionId === 'count')?.totals[medium]).toBe(9))
+    expect(screen.queryByRole('heading', { name: 'Unsubmitted tallies on this phone' })).toBeNull()
+    fireEvent.change(screen.getByLabelText('Open count'), { target: { value: 'other' } })
+    expect(screen.getByRole('heading', { name: 'Other count' })).toBeInTheDocument()
   })
 
   it('shows a count that has not synced yet as a Draft, and a cancelled count as Cancelled in the history', async () => {
@@ -137,7 +164,6 @@ describe('count approval (spec §13)', () => {
     const drawer = screen.getByRole('dialog', { name: 'Cancel shared count' })
     fireEvent.change(within(drawer).getByLabelText('Reason'), { target: { value: 'Duplicate' } })
     fireEvent.click(within(drawer).getByRole('button', { name: 'Cancel this count' }))
-    const history = await screen.findByRole('list', { name: 'Earlier counts' })
-    expect(within(history).getAllByText('Cancelled')).toHaveLength(2)
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Earlier counts' })).getAllByText('Cancelled')).toHaveLength(2))
   })
 })

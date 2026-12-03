@@ -22,6 +22,8 @@ import {
   findLastReconciledSession,
   lateWork,
   lateWorkText,
+  loadDraftTally,
+  variantLabel,
   relativeTime,
   useNow,
 } from './countModel'
@@ -61,7 +63,8 @@ const selectionFor = (projection: ArgusAppProjection, itemId?: string): Selectio
 export function SharedCountView({ projection, controller, can, memberName, onProjection, notify, initialItemId, syncNow }: SharedCountViewProps): JSX.Element {
   const [selection, setSelection] = useState<Selection>(() => selectionFor(projection, initialItemId))
   const [seenInitialItemId, setSeenInitialItemId] = useState(initialItemId)
-  const [drawer, setDrawer] = useState<SessionDrawer>()
+  const [selectedSession, setSelectedSession] = useState<string>()
+  const [dialog, setDialog] = useState<{ kind: SessionDrawer; sessionId: string; restoredEventId?: string }>()
   const [syncing, setSyncing] = useState(false)
   const now = useNow()
 
@@ -71,10 +74,22 @@ export function SharedCountView({ projection, controller, can, memberName, onPro
     if (initialItemId) setSelection(selectionFor(projection, initialItemId))
   }
 
-  const session = findActiveSession(projection.countSessions)
+  const openSessions = projection.countSessions.filter(entry => acceptsContributions(entry) || entry.status === 'SUBMITTED')
+  const session = openSessions.find(entry => entry.sessionId === selectedSession) ?? findActiveSession(openSessions)
+  const drawer = dialog && dialog.sessionId === session?.sessionId && dialog.restoredEventId === session?.restoredEventId ? dialog.kind : undefined
+  const setDrawer = (kind?: SessionDrawer) => setDialog(kind && session ? { kind, sessionId: session.sessionId, restoredEventId: session.restoredEventId } : undefined)
   const lastFinalized = findLastReconciledSession(projection.countSessions)
   const canCount = can('inventory.count')
   const canAdjust = can('inventory.adjust')
+  const canManageCount = canAdjust && projection.countOfficer === true
+  const history = <CountHistory sessions={projection.countSessions} inventory={projection.inventory} memberName={memberName}
+    restore={canManageCount ? async (sessionId, cancellationId) => {
+      const next = await controller.restoreCountSession(sessionId, cancellationId)
+      setSelectedSession(sessionId)
+      setDialog(undefined)
+      onProjection(next)
+      notify('Count restored with its saved tallies. Review the totals before finalizing.')
+    } : undefined} />
 
   const selectCatalog = (catalogId?: string) => {
     const variants = catalogId ? projection.inventory.filter(item => item.catalogId === catalogId && item.active) : []
@@ -118,6 +133,7 @@ export function SharedCountView({ projection, controller, can, memberName, onPro
           </div>
           <div className="count-hero-actions">{syncButton}</div>
         </section>
+        {history}
         <StartCountPanel
           canStart={canCount}
           controller={controller}
@@ -130,13 +146,18 @@ export function SharedCountView({ projection, controller, can, memberName, onPro
           }}
         />
         {lastFinalized && <FinalizedSummary session={lastFinalized} inventory={projection.inventory} memberName={memberName} />}
-        <CountHistory sessions={projection.countSessions} memberName={memberName} />
       </div>
     )
   }
 
   const variant = projection.inventory.find(item => item.entityId === selection.itemId && item.active)
   const open = acceptsContributions(session)
+  const drafts = session.restoredEventId && open && canCount
+    ? projection.inventory.filter(item => item.active).flatMap(item => {
+        const quantity = loadDraftTally(session.sessionId, item.entityId)
+        return quantity ? [{ item, quantity }] : []
+      })
+    : []
   const lifecycle = countLifecycle(session, projection.events)
   const waiting = lifecycle === 'NEEDS_APPROVAL'
   const late = lateWorkText(lateWork(session))
@@ -155,6 +176,11 @@ export function SharedCountView({ projection, controller, can, memberName, onPro
 
   return (
     <div className="content shared-count">
+      {openSessions.length > 1 && <label className="field">Open count
+        <select value={session.sessionId} onChange={event => { setSelectedSession(event.target.value); setDialog(undefined) }}>
+          {openSessions.map(entry => <option key={entry.sessionId} value={entry.sessionId}>{entry.scope}</option>)}
+        </select>
+      </label>}
       <section className="hero-row count-hero">
         <div>
           <div className="section-kicker">
@@ -191,7 +217,7 @@ export function SharedCountView({ projection, controller, can, memberName, onPro
               Submit for approval
             </button>
           )}
-          {canAdjust && (
+          {canManageCount && (
             <button type="button" className="secondary-button" onClick={() => setDrawer('cancel')}>
               <Ban />
               Cancel count
@@ -233,6 +259,13 @@ export function SharedCountView({ projection, controller, can, memberName, onPro
           </div>
         </div>
       )}
+      {drafts.length > 0 && <section className="table-card count-summary">
+        <h3>Unsubmitted tallies on this phone</h3>
+        <p>Review each tally before adding it to the shared count.</p>
+        {drafts.map(({ item, quantity }) => <button type="button" key={item.entityId} className="secondary-button" onClick={() => selectVariant(item.entityId)}>
+          {variantLabel(item)} · {quantity}
+        </button>)}
+      </section>}
       <CountPicker
         projection={projection}
         session={session}
@@ -308,7 +341,8 @@ export function SharedCountView({ projection, controller, can, memberName, onPro
           }}
         />
       )}
-      {drawer === 'cancel' && (
+      {history}
+      {canManageCount && drawer === 'cancel' && (
         <CancelCountDrawer
           session={session}
           controller={controller}

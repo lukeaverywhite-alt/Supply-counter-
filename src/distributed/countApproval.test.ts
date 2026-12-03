@@ -19,7 +19,7 @@ async function unit(roles: ArgusRole[]) {
   const provider = new MockSyncProvider()
   const replicas = identities.map(identity => new ArgusReplica(new MemoryRepository(), identity, authorization, provider, ORG, { genesisCatalog: true }))
   for (const replica of replicas) { await replica.initialize(); replica.online = false }
-  return { replicas, identities, authorization, provider }
+  return { root, replicas, identities, authorization, provider }
 }
 
 const events = async (replica: ArgusReplica) => (await replica.snapshot()).events.map(record => record.event)
@@ -44,6 +44,98 @@ async function forge(identity: MockIdentityProvider, input: Pick<UnsignedArgusEv
   const event: UnsignedArgusEvent = { protocol: 'ARGUS', protocolVersion: 1, organizationId: ORG, eventVersion: 1, actorPublicIdentity: await identity.getPublicIdentity(), timestamp: at(20), ...input }
   return { ...event, signature: await identity.sign(canonicalize(event)) }
 }
+
+describe('recovering a cancelled shared count', () => {
+  it('recovers original quantities, late corrections and zero counts once, in either delivery order', async () => {
+    const { replicas: [officer, assistant, peer], identities, small, medium } = await countingUnit(['SUPPLY_OFFICER', 'SUPPLY_ASSISTANT', 'SUPPLY_OFFICER'])
+    await assistant.contributeCount('s', { itemId: small }, 0, '', { eventId: 'zero' })
+    await assistant.contributeCount('s', { itemId: medium }, 5, 'front shelf', { eventId: 'front' })
+    await exchange(officer, assistant)
+    await officer.submitCountSession('s', { eventId: 'submitted' })
+    await officer.cancelCountSession('s', 'Duplicate by mistake', { eventId: 'cancel' })
+    // This device still saw an open count. The saved corrections arrive after the officer closed it.
+    const pending = await forge(identities[1], { eventType: 'COUNT_CORRECTED', entityId: 's', eventId: 'late-edit', clock: 12, payload: { originalEventId: 'front', replacementQuantity: 4, reason: 'Rechecked shelf' } })
+    await officer.receive(pending)
+    expect((await officer.snapshot()).countSessions[0]).toMatchObject({ status: 'CANCELLED', totals: { [small]: 0, [medium]: 5 }, lateEventIds: ['late-edit'] })
+    await officer.restoreCountSession('s', 'cancel', { eventId: 'restore' })
+    await expect(officer.restoreCountSession('s', 'cancel')).rejects.toThrow(/no longer current/)
+    const history = await events(officer)
+    await peer.receiveMany([...history].reverse())
+    await peer.receiveMany(history)
+    for (const replica of [officer, peer]) {
+      const state = await replica.snapshot()
+      expect(state.countSessions[0]).toMatchObject({ status: 'ACTIVE', totals: { [small]: 0, [medium]: 4 }, lateEventIds: [] })
+      expect(state.inventory.find(item => item.entityId === medium)?.onHand).toBe(0)
+      expect(state.rejected).toEqual([])
+    }
+    expect(visible(await peer.snapshot())).toBe(visible(await officer.snapshot()))
+    await officer.finalizeCountSession('s')
+    expect((await officer.snapshot()).inventory.find(item => item.entityId === medium)?.onHand).toBe(4)
+  })
+
+  it('restores a recount in place of the observations it replaced, including a second device’s late tally', async () => {
+    const { replicas: [officer, assistant], medium } = await countingUnit()
+    await officer.createCountSession({ sessionId: 'ami', scope: 'AMI', assignments: [{ assignmentId: 'shelf', itemId: medium, scope: 'Shelf' }] })
+    await officer.contributeCount('ami', 'shelf', 11)
+    await officer.recount('ami', 'shelf', 8, 'Two boxes were marked twice')
+    await exchange(officer, assistant)
+    const stop = await officer.cancelCountSession('ami', 'Paused by mistake', { eventId: 'a-close' })
+    await assistant.contributeCount('ami', { itemId: medium }, 2, 'Other shelf', { eventId: 'z-late' })
+    await exchange(officer, assistant)
+    expect((await officer.snapshot()).countSessions.find(session => session.sessionId === 'ami')?.totals[medium]).toBe(8)
+    await officer.restoreCountSession('ami', stop.eventId)
+    await exchange(officer, assistant)
+    for (const replica of [officer, assistant]) {
+      const restored = (await replica.snapshot()).countSessions.find(session => session.sessionId === 'ami')!
+      expect(restored.totals[medium]).toBe(10)
+      expect(restored.observations).toHaveLength(3)
+    }
+  })
+
+  it('keeps old permitted cancellations recoverable only with evidence of their pre-policy block', async () => {
+    const { replicas: [officer, second], authorization, root, identities, provider, medium } = await countingUnit()
+    await authorization.acceptCredential(await issueCredential(root, { subjectPublicIdentity: await identities[1].getPublicIdentity(),
+      role: 'SUPPLY_ASSISTANT', credentialVersion: 2, permissions: [...ROLE_PERMISSIONS.SUPPLY_ASSISTANT, 'inventory.adjust'], issuedAt: at(1) }))
+    await officer.contributeCount('s', { itemId: medium }, 6)
+    await exchange(officer, second)
+    const cancel = await forge(identities[1], { eventType: 'COUNT_SESSION_CANCELLED', entityId: 's', eventId: 'legacy', clock: 20, payload: { reason: '' } })
+    const mined = { syncStatus: 'SYNCHRONIZED', auditStatus: 'CONFIRMED', transactionId: 'old-tx', blockHeight: 1772806 } as const
+    await officer.receiveMany([cancel], {}, { legacy: mined })
+    // A later confirmation or a user-supplied old date alone does not qualify.
+    await second.receiveMany([cancel], {}, { legacy: { ...mined, blockHeight: 1772807 } })
+    expect((await second.snapshot()).countSessions[0].status).toBe('ACTIVE')
+    Object.assign(provider, { deliveryStatus: async () => ({ legacy: mined }) })
+    await second.refreshDelivery(['legacy'])
+    for (const replica of [officer, second]) {
+      await replica.rebuildNow()
+      expect((await replica.snapshot()).countSessions[0]).toMatchObject({ status: 'CANCELLED', totals: { [medium]: 6 },
+        cancellation: { eventId: 'legacy', reason: 'No reason was recorded.' } })
+    }
+    await officer.restoreCountSession('s', 'legacy')
+    await exchange(officer, second)
+    expect((await second.snapshot()).countSessions[0]).toMatchObject({ status: 'ACTIVE', totals: { [medium]: 6 } })
+  })
+
+  it('requires an officer role even for an assistant with signed adjustment access, and requires a cancellation reason', async () => {
+    const { replicas: [officer, assistant], authorization, root, identities } = await countingUnit()
+    const actor = await identities[1].getPublicIdentity()
+    await authorization.acceptCredential(await issueCredential(root, { subjectPublicIdentity: actor, role: 'SUPPLY_ASSISTANT', credentialVersion: 2,
+      permissions: [...ROLE_PERMISSIONS.SUPPLY_ASSISTANT, 'inventory.adjust'], issuedAt: at(1) }))
+    await expect(assistant.cancelCountSession('s', 'Wrong count')).rejects.toThrow(/Only a Supply Officer/)
+    await expect(officer.cancelCountSession('s', '  ')).rejects.toThrow(/reason/)
+    await officer.receive(await forge(identities[1], { eventType: 'COUNT_SESSION_CANCELLED', entityId: 's', eventId: 'unauthorized', clock: 9, payload: { reason: 'Wrong count' } }))
+    expect((await officer.snapshot()).countSessions[0].status).toBe('ACTIVE')
+    expect((await officer.snapshot()).rejected.some(entry => entry.eventId === 'unauthorized')).toBe(true)
+    const stop = await officer.cancelCountSession('s', 'Wrong day')
+    await exchange(officer, assistant)
+    await expect(assistant.restoreCountSession('s', stop.eventId)).rejects.toThrow(/Only a Supply Officer/)
+    await officer.restoreCountSession('s', stop.eventId)
+    await officer.receive(await forge(identities[0], { eventId: 'stale-cancel', clock: 100, eventType: 'COUNT_SESSION_CANCELLED', entityId: 's', payload: { reason: 'Prepared before restoration' } }))
+    expect((await officer.snapshot()).countSessions[0].status).toBe('ACTIVE')
+    await officer.cancelCountSession('s', 'Closed again')
+    await expect(officer.restoreCountSession('s', stop.eventId)).rejects.toThrow(/no longer current/)
+  })
+})
 
 describe('last counted time per size', () => {
   it('records the finalizing event’s own timestamp and ID on every counted size, identically on every device', async () => {

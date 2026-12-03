@@ -6,7 +6,7 @@ import { READINESS_WEIGHTS, alerts, cadetFullyIssued, inventoryNeeds, readiness,
 
 /** Local 27 Sep 2026, 14:30. */
 const NOW = new Date(2026, 8, 27, 14, 30)
-const FEMALE_STANDARD_ISSUE = ['Gold PT Shirt', 'PT Shorts', 'Khaki Ball Cap', 'Khaki Overblouse', 'Black Slacks', 'Garrison Cap', 'Black Oxfords', 'Pumps']
+const FEMALE_STANDARD_ISSUE = ['Gold PT Shirt', 'PT Shorts', 'Khaki Ball Cap', 'Khaki Overblouse', 'Black Slacks', 'Garrison Cap', 'Female Black Oxfords', 'Pumps']
 
 describe('cadet readiness (spec §35) comes from the bundles that apply to each cadet', () => {
   it('counts a new cadet with nothing issued as NOT ready, even with no Still Needed records', async () => {
@@ -16,7 +16,7 @@ describe('cadet readiness (spec §35) comes from the bundles that apply to each 
     expect(cadet.stillNeededCount).toBe(0)
     expect(cadetFullyIssued(cadet, projection)).toBe(false)
     // Male NSU + PT (by gender applicability and purpose, not by name): 8 + 3 items.
-    expect(standardIssueGaps(cadet, projection).map(item => item.label).sort()).toEqual(['Black Belt', 'Black Oxfords', 'Black Socks', 'Black Trousers', 'Buckle', 'Garrison Cap', 'Gold PT Shirt', 'Khaki Ball Cap', 'Male Khaki Shirt', 'PT Shorts', 'White Dress Shirt'])
+    expect(standardIssueGaps(cadet, projection).map(item => item.label).sort()).toEqual(['Black Belt', 'Black Socks', 'Black Trousers', 'Buckle', 'Garrison Cap', 'Gold PT Shirt', 'Khaki Ball Cap', 'Male Black Oxfords', 'Male Khaki Shirt', 'PT Shorts', 'White Dress Shirt'])
     expect(readiness(projection, NOW)).toMatchObject({ cadets: 0, cadetsNeedingItems: 1, activeCadets: 1 })
     expect(alerts(projection, {}, NOW).find(alert => alert.id === 'cadets-incomplete')).toMatchObject({ title: '1 cadet still needs items', target: { tab: 'cadets', cadetId: cadet.cadetId } })
   })
