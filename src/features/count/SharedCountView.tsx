@@ -1,3 +1,4 @@
+import { workflowLabels } from '../tutorial/workflowLabels'
 import { useId, useState, type FormEvent, type JSX } from 'react'
 import { AlertTriangle, Ban, ClipboardCheck, RefreshCw, Send, Undo2, Users } from 'lucide-react'
 import type { ArgusAppProjection, DistributedAppController } from '../../distributed/appIntegration'
@@ -118,7 +119,7 @@ export function SharedCountView({ projection, controller, can, memberName, onPro
   const syncButton = (
     <button type="button" className="secondary-button" disabled={syncing} onClick={() => void sync()}>
       <RefreshCw />
-      {syncing ? 'Syncing…' : 'Sync now'}
+      {syncing ? 'Syncing…' : workflowLabels.syncCount}
     </button>
   )
 
@@ -458,7 +459,7 @@ function StartCountPanel({
           </p>
         )}
         <button type="submit" className="primary-button" disabled={!canStart || busy}>
-          {busy ? 'Starting…' : 'Start shared count'}
+          {busy ? 'Starting…' : workflowLabels.startCount}
         </button>
         {!canStart && <p className="safe-note">Your role can’t start a count. Ask a supply officer to start one.</p>}
       </form>

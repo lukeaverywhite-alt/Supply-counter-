@@ -1,3 +1,5 @@
+import { Tutorial } from '../../features/tutorial/Tutorial'
+import { gettingStarted } from '../../features/tutorial/guide'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CadetApp } from '../../cadet/CadetApp'
 import { UnitRuntime, type UnitRuntimeOptions } from '../runtime'
@@ -151,6 +153,7 @@ function Welcome({ choose }: { choose: (kind: 'create' | 'ticket' | 'restore') =
       <div className="modal">
         <p className="eyebrow">A.R.G.U.S. · BSV TESTNET</p>
         <h2>Set up this device</h2>
+        <Tutorial topics={[gettingStarted]} />
         <p>Everyone in your unit uses their own device and their own key. Supply data is shared by writing encrypted records to the BSV testnet blockchain — there is no server and no shared password.</p>
         <div className="unit-gate-choices">
           <button className="primary-button" onClick={() => choose('ticket')}>I have a ticket<small>From your Master or Instructor: scan it or type it</small></button>

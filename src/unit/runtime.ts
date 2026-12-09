@@ -133,7 +133,7 @@ export class UnitRuntime {
     // A device admitted by a delegated Master needs that Master's credential before its own can be verified.
     if (record.issuerCredential) await provider.offerCredential(record.issuerCredential)
     await provider.offerCredential(record.credential)
-    const controller = new DistributedAppController(new MemoryRepository(), { identity: device.identity, authorization, provider, organizationId: unit.unitId, genesisCatalog: true, strictPublish: true, authorBoundEventIds: true })
+    const controller = new DistributedAppController(new MemoryRepository(), { authoritySigner: device.authoritySigner, identity: device.identity, authorization, provider, organizationId: unit.unitId, genesisCatalog: true, strictPublish: true, authorBoundEventIds: true })
     const transport = late.transport = new ChainTransport({
       unitId: unit.unitId, api, wallet, store: ledger,
       onRemoteEnvelopes: async records => { provider.enqueueRemote(records.map(item => item.eventId)); await late.runtime?.settle(await controller.sync()) },

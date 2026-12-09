@@ -1,0 +1,11 @@
+.tutorial-launch { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; }
+.tutorial-launch svg { width: 1.15rem; height: 1.15rem; }
+.app-tutorial { display: grid; gap: .6rem; padding-block: .5rem 2rem; }
+.app-tutorial label { display: grid; gap: .35rem; font-weight: 650; }
+.app-tutorial input { padding: .75rem; background: var(--color-bg-input); border: 1px solid var(--color-border-strong); border-radius: .5rem; color: var(--color-text-primary); }
+.app-tutorial details { padding: .15rem .8rem; border: 1px solid var(--color-border); border-radius: .6rem; background: var(--color-bg-surface); }
+.app-tutorial summary { padding-block: .75rem; font-weight: 700; cursor: pointer; }
+.app-tutorial ol { margin: 0; padding: 0 .2rem .8rem 1.5rem; }
+.app-tutorial li { padding: .15rem 0 .4rem .15rem; line-height: 1.5; color: var(--color-text-secondary); }
+.app-tutorial li::marker { font-weight: 700; color: var(--color-accent-gold); }
+.app-tutorial details button { margin-bottom: .75rem; }

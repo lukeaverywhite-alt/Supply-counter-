@@ -1,3 +1,4 @@
+import { captureUndo, undoAuthorization, undoableEvents, type UndoFrames } from './historyUndo'
 import { isCountOfficer, ticketRuleViolation, type AuthorizationService } from '../auth/authorization'
 import { canonicalize, sha256 } from './canonical'
 import { applyDelivery, isVerified, sameDelivery, type EventDelivery } from './delivery'
@@ -32,6 +33,7 @@ function updateDelivery(record: StoredEvent, report: EventDelivery) {
 }
 
 const PERMISSION_FOR: Partial<Record<DistributedEventType, ArgusPermission>> = {
+  HISTORY_EVENT_UNDONE: 'audit.read',
   INVENTORY_ITEM_CREATED: 'inventory.create', INVENTORY_ITEM_UPDATED: 'inventory.adjust', INVENTORY_RECEIVED: 'inventory.adjust',
   CATALOG_ITEM_CREATED: 'inventory.create', CATALOG_ITEM_UPDATED: 'inventory.adjust', CATALOG_SIZES_ADDED: 'inventory.create',
   ITEM_ISSUED: 'inventory.issue', ITEM_RETURNED: 'inventory.return', INVENTORY_COUNT_SUBMITTED: 'inventory.count',
@@ -111,7 +113,7 @@ type InitialInventory = Array<Pick<InventoryProjection, 'entityId' | 'name' | 'o
 export class ArgusReplica {
   online = true
   private syncing?: Promise<void>
-  constructor(readonly repository: ArgusRepository, private identity: ArgusIdentityProvider, private authorization: AuthorizationService, private provider: EventSyncProvider, readonly organizationId = 'argus-demo-organization', private readonly options: { genesisCatalog?: boolean; strictPublish?: boolean; authorBoundEventIds?: boolean } = {}) {}
+  constructor(readonly repository: ArgusRepository, private identity: ArgusIdentityProvider, private authorization: AuthorizationService, private provider: EventSyncProvider, readonly organizationId = 'argus-demo-organization', private readonly options: { authoritySigner?: ArgusIdentityProvider; genesisCatalog?: boolean; strictPublish?: boolean; authorBoundEventIds?: boolean } = {}) {}
   /** Events that would corrupt the projection at their place in history (derived, the same on every device). */
   private readonly unsafeEvents = new Set<string>()
 
@@ -147,10 +149,18 @@ export class ArgusReplica {
   private async signed(input: Omit<UnsignedArgusEvent, 'protocol' | 'protocolVersion' | 'organizationId' | 'eventVersion' | 'eventId' | 'actorPublicIdentity' | 'timestamp' | 'clock'> & CommandOptions) {
     const clock = (await this.repository.snapshot()).clock + 1
     const event: UnsignedArgusEvent = { protocol: 'ARGUS', protocolVersion: 1, organizationId: this.organizationId, eventVersion: 1, eventId: await this.ownEventId(input.eventId ?? crypto.randomUUID()), eventType: input.eventType, entityId: input.entityId, actorPublicIdentity: await this.identity.getPublicIdentity(), timestamp: input.timestamp ?? new Date().toISOString(), clock, ...(input.baseVersion === undefined ? {} : { baseVersion: input.baseVersion }), payload: input.payload }
+    if (event.eventType === 'HISTORY_EVENT_UNDONE') {
+      const signer = this.options.authoritySigner
+      if (!signer || await signer.getPublicIdentity() !== this.authorization.rootIdentity) throw new Error('Only the original or recovered Master device can undo history.')
+      event.payload.authoritySignature = await signer.sign(undoAuthorization(event))
+    }
     return { ...event, signature: await this.identity.sign(canonicalize(event)) } as SignedArgusEvent
   }
   /** With author-bound IDs (the shared chain ledger), every event ID this device creates starts with its author tag; retries map to the same ID. */
   private async ownEventId(base: string) { return this.options.authorBoundEventIds ? authorBoundEventId(await this.identity.getPublicIdentity(), base) : base }
+  async undoEvent(targetEventId: string, reason: string) {
+    return this.commit({ eventType: 'HISTORY_EVENT_UNDONE', entityId: targetEventId, payload: { reason: reason.trim() } })
+  }
   private async actor(permission: ArgusPermission, at?: string) { const actor = await this.identity.getPublicIdentity(); this.authorization.require(actor, permission, at); return actor }
   /** Signs, applies locally (throwing if the event would be rejected), queues for publication, then opportunistically syncs. */
   private async commit(input: Parameters<ArgusReplica['signed']>[0]) {
@@ -689,7 +699,7 @@ export class ArgusReplica {
   async cadetViewFor(cadetId: string) { return cadetViewFrom(await this.repository.snapshot(), cadetId) }
 
   // ---------- canonical fold ----------
-  private applyEvent(state: RepositoryState, event: SignedArgusEvent) {
+  private applyEvent(state: RepositoryState, event: SignedArgusEvent, undoFrames?: UndoFrames) {
     const permission = PERMISSION_FOR[event.eventType]; if (permission) this.authorization.require(event.actorPublicIdentity, permission, event.timestamp)
     if (permission) {
       // Judged by position in the shared history, not only by the author-claimed timestamp: once a removal or role change is
@@ -699,6 +709,35 @@ export class ArgusReplica {
       if (member?.roleChangedAt && !this.authorization.credentialById(member.credentialId)?.permissions.includes(permission)) throw new Error(`Unauthorized: ${permission} is required.`)
     }
     switch (event.eventType) {
+      case 'HISTORY_EVENT_UNDONE': {
+        const { reason } = event.payload
+        if (typeof reason !== 'string' || !reason.trim() || reason.length > 500) throw new Error('Enter an undo reason of 1–500 characters.')
+        const credential = this.authorization.credentialFor(event.actorPublicIdentity, event.timestamp)
+        const member = state.members.find(person => person.publicIdentity === event.actorPublicIdentity)
+        if ((member?.roleChangedAt ? member.role : credential?.role) !== 'MASTER') throw new Error('History undo requires the original Master.')
+        const target = state.events.find(record => record.event.eventId === event.entityId)?.event
+        if (!target || !undoableEvents.has(target.eventType) || !undoFrames?.has(target.eventId)) throw new Error('This entry is unavailable, was already undone, or did not take effect.')
+        if (state.conflicts.some(conflict => conflict.eventIds.includes(target.eventId))) throw new Error('This entry is part of a conflict. Review it in the Command Center.')
+        if (target.eventType === 'COUNT_SESSION_CANCELLED') {
+          this.applyEvent(state, { ...event, eventType: 'COUNT_SESSION_RESTORED', entityId: target.entityId, payload: { cancellationId: target.eventId } })
+        } else if (target.eventType === 'COUNT_CONTRIBUTED') {
+          const session = state.countSessions.find(s => s.sessionId === target.entityId)
+          const observation = session?.observations.find(o => o.eventId === target.eventId)
+          if (!session || session.status !== 'ACTIVE' || !observation || observation.status !== 'ACCEPTED' ||
+              observation.corrections?.length || session.observations.some(o => o.supersedes?.includes(target.eventId))) {
+            throw new Error('This tally was corrected, recounted or closed. Review its later entries before undoing it.')
+          }
+          session.observations = session.observations.filter(o => o.eventId !== target.eventId)
+          this.refreshCountSession(session)
+          session.appliedEventIds.push(event.eventId)
+        } else {
+          const changes = undoFrames.get(target.eventId)!
+          if (!changes.length || changes.some(change => !change.stillCurrent())) throw new Error('Later work uses this record. Review its later entries before undoing it.')
+          for (const change of changes) change.reverse(event.eventId)
+        }
+        undoFrames.delete(target.eventId)
+        return
+      }
       case 'INVENTORY_ITEM_CREATED': {
         if (state.inventory.some(item => item.entityId === event.entityId)) throw new Error('Inventory item ID already exists.')
         const value = event.payload as Record<string, unknown>
@@ -1352,15 +1391,23 @@ export class ArgusReplica {
     state.countSessions = []; state.cadets = []; state.stillNeeded = []; state.transactions = []; state.conflicts = []; state.members = []; state.admissionConfirmations = []; state.rejected = []; state.calendar = []; state.corrections = []; state.rollovers = []; state.keyEpochs = []; state.tickets = []; delete state.recoveryKey; state.cadetChannels = []; delete state.noticesChannel; state.cadetTickets = []; state.notices = []
     state.bundles = FACTORY_BUNDLES.map(source => factoryBundle(source, state.inventory))
     const ordered = [...state.events].sort((a, b) => eventSortKey(a.event) < eventSortKey(b.event) ? -1 : 1)
-    for (const record of ordered) this.tryApply(state, record.event)
+    const targets = new Set(ordered.filter(row => row.event.eventType === 'HISTORY_EVENT_UNDONE').map(row => row.event.entityId))
+    const frames: UndoFrames = new Map()
+    for (const { event } of ordered) {
+      const wanted = targets.has(event.eventId) && undoableEvents.has(event.eventType)
+      const finish = wanted && event.eventType !== 'COUNT_SESSION_CANCELLED' && event.eventType !== 'COUNT_CONTRIBUTED' ? captureUndo(state) : undefined
+      const rejects = state.rejected.length
+      this.tryApply(state, event, frames)
+      if (wanted && state.rejected.length === rejects) frames.set(event.eventId, finish?.() ?? [])
+    }
     state.lastAppliedKey = ordered.length ? eventSortKey(ordered[ordered.length - 1].event) : undefined
   }
-  private tryApply(state: RepositoryState, event: SignedArgusEvent) {
+  private tryApply(state: RepositoryState, event: SignedArgusEvent, undoFrames?: UndoFrames) {
     const reject = (reason: string) => { state.rejected.push({ eventId: event.eventId, eventType: event.eventType, reason }) }
     const clock = Math.floor(event.clock ?? 0)
     if (this.unsafeEvents.has(event.eventId)) { reject('This record would have corrupted the shared state and was set aside.'); return }
     if (clock > state.clock + MAX_CLOCK_JUMP) { reject('This record’s logical clock jumps too far ahead of the unit’s history.'); return }
-    try { this.applyEvent(state, event) }
+    try { this.applyEvent(state, event, undoFrames) }
     catch (error) { reject(error instanceof Error ? error.message : 'Event could not be applied.'); return }
     // An event that passed its own checks but leaves an impossible state (e.g. negative stock) is set aside and history re-folded without it.
     if (projectionViolation(state)) { this.unsafeEvents.add(event.eventId); throw new UnsafeEvent(event.eventId) }
@@ -1381,7 +1428,7 @@ export class ArgusReplica {
     const receivedAt = new Date().toISOString()
     for (const event of fresh) state.events.push({ event, syncStatus: status.syncStatus, auditStatus: 'PENDING', receivedAt, ...(status.transactionId ? { transactionId: status.transactionId } : {}) })
     // A revocation can invalidate already-applied events of the revoked member, so it always re-folds history.
-    const inOrder = !state.rejected.length && !fresh.some(event => event.eventType === 'AUTHORITY_REVOKED' || event.eventType === 'ROLE_CHANGED') && (state.lastAppliedKey === undefined || eventSortKey(fresh[0]) > state.lastAppliedKey)
+    const inOrder = !state.rejected.length && !fresh.some(event => event.eventType === 'HISTORY_EVENT_UNDONE' || event.eventType === 'AUTHORITY_REVOKED' || event.eventType === 'ROLE_CHANGED') && (state.lastAppliedKey === undefined || eventSortKey(fresh[0]) > state.lastAppliedKey)
     if (inOrder) {
       try { for (const event of fresh) this.tryApply(state, event); state.lastAppliedKey = eventSortKey(fresh[fresh.length - 1]) }
       catch (error) { if (!(error instanceof UnsafeEvent)) throw error; this.rebuild(state) }
@@ -1400,6 +1447,10 @@ export class ArgusReplica {
   private async verify(event: SignedArgusEvent) {
     if (event.protocol !== 'ARGUS' || event.protocolVersion !== 1 || event.eventVersion !== 1 || event.organizationId !== this.organizationId || !event.eventId || !event.actorPublicIdentity || !event.signature || !event.payload || typeof event.payload !== 'object') throw new Error('Malformed or unsupported distributed event.')
     if (event.clock !== undefined && (!Number.isSafeInteger(event.clock) || event.clock < 0 || event.clock > MAX_EVENT_CLOCK)) throw new Error('Malformed event clock.')
+    if (event.eventType === 'HISTORY_EVENT_UNDONE') {
+      const proof = event.payload.authoritySignature
+      if (typeof proof !== 'string' || !await this.identity.verify(undoAuthorization(event), proof, this.authorization.rootIdentity)) throw new Error('The unit owner did not authorize this undo.')
+    }
     if (!(await this.identity.verify(unsigned(event), event.signature, event.actorPublicIdentity))) throw new Error('Invalid event signature.')
   }
   async receive(event: SignedArgusEvent) {

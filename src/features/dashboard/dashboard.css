@@ -96,9 +96,9 @@
 
 /* ---------- readiness tree (always a dark "command" panel, like the sidebar) ---------- */
 .dash-tree-card {
-  /* Dark-palette copies of the theme tokens: this panel is navy in every theme. */
-  --tree-gold: #e2b85f;
-  --tree-cyan: #69dce8;
+  /* Contrasting accents for the command panel in each theme. */
+  --tree-gold: var(--on-command-gold);
+  --tree-cyan: var(--on-command-accent);
   --tree-warn: #f3c577;
   --tree-crit: #ffaaa3;
   --tree-text: #f2f6fb;
@@ -109,7 +109,7 @@
   border: 1px solid color-mix(in srgb, var(--tree-gold) 35%, transparent);
   border-radius: 18px;
   background:
-    radial-gradient(circle at 50% 12%, rgba(105, 220, 232, 0.12), transparent 45%),
+    radial-gradient(circle at 50% 12%, color-mix(in srgb, var(--tree-cyan) 12%, transparent), transparent 45%),
     radial-gradient(circle at 50% 100%, rgba(226, 184, 95, 0.14), transparent 50%),
     linear-gradient(165deg, var(--color-bg-sidebar) 0%, var(--color-bg-sidebar-raised) 100%);
   color: var(--tree-text);

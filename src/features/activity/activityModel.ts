@@ -87,8 +87,8 @@ export function describeActivity(projection: Projection, record: StoredEvent, me
         return { title: `${issued ? 'Issued' : 'Returned'} ${quantity} × ${item(event.entityId)}`, record: { kind: 'Item', label: item(event.entityId) } }
       }
       const quantity = lines(payload.lines).reduce((sum, line) => sum + line.quantity, 0), who = cadet(payload.cadetId)
-      const detail = lineSummary(payload.lines), applied = projection.transactions.some(transaction => transaction.eventId === event.eventId)
-      return { title: `${issued ? 'Issued' : 'Returned'} ${plural(quantity, 'item')} ${issued ? 'to' : 'from'} ${who}${applied ? '' : ' (not applied — see conflicts)'}`, record: { kind: 'Cadet', label: detail ? `${who} · ${detail}` : who } }
+      const detail = lineSummary(payload.lines), conflicted = !projection.transactions.some(tx => tx.eventId === event.eventId) && projection.conflicts.some(c => c.eventIds.includes(event.eventId))
+      return { title: `${issued ? 'Issued' : 'Returned'} ${plural(quantity, 'item')} ${issued ? 'to' : 'from'} ${who}${conflicted ? ' (not applied — see conflicts)' : ''}`, record: { kind: 'Cadet', label: detail ? `${who} · ${detail}` : who } }
     }
     case 'INVENTORY_COUNT_SUBMITTED':
       return { title: `Counted ${Number(payload.countedQuantity)} × ${item(event.entityId)}`, record: { kind: 'Item', label: item(event.entityId) } }
@@ -109,6 +109,8 @@ export function describeActivity(projection: Projection, record: StoredEvent, me
       return { title: `Sent count ${count(event.entityId)} back for recounting`, record: { kind: 'Count', label: count(event.entityId) } }
     case 'COUNT_SESSION_RECONCILED':
       return { title: `Finalized count ${count(event.entityId)} — on-hand updated`, record: { kind: 'Count', label: count(event.entityId) } }
+    case 'HISTORY_EVENT_UNDONE':
+      return { title: 'Undid a history entry', record: { kind: 'History', label: String(event.payload.reason || 'History entry') }, correction: { originalEventId: event.entityId } }
     case 'COUNT_SESSION_RESTORED':
       return { title: `Restored count ${count(event.entityId)} with its saved tallies`, record: { kind: 'Count', label: count(event.entityId) } }
     case 'COUNT_SESSION_CANCELLED':

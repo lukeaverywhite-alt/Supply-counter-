@@ -17,7 +17,7 @@ const auditFrom = (state: Awaited<ReturnType<ArgusRepository['snapshot']>>): Aud
   audit: { status: auditStatus === 'FAILED' ? 'FAILED' : auditStatus === 'CONFIRMED' || auditStatus === 'PROOF_VERIFIED' ? 'CONFIRMED' : 'QUEUED_FOR_AUDIT', targetNetwork: 'TESTNET' },
 }))
 
-export type ControllerDependencies = { identity: ArgusIdentityProvider; authorization: AuthorizationService; provider: EventSyncProvider; organizationId: string; genesisCatalog?: boolean; strictPublish?: boolean; authorBoundEventIds?: boolean }
+export type ControllerDependencies = { authoritySigner?: ArgusIdentityProvider; identity: ArgusIdentityProvider; authorization: AuthorizationService; provider: EventSyncProvider; organizationId: string; genesisCatalog?: boolean; strictPublish?: boolean; authorBoundEventIds?: boolean }
 
 /**
  * The single application-facing API. Every mutation is a signed, permission-checked domain event
@@ -33,7 +33,7 @@ export class DistributedAppController {
   private readonly authorization?: AuthorizationService
   private readonly organizationId: string
   private readonly demo: boolean
-  private readonly options: { genesisCatalog: boolean; strictPublish: boolean; authorBoundEventIds: boolean }
+  private readonly options: { authoritySigner?: ArgusIdentityProvider; genesisCatalog: boolean; strictPublish: boolean; authorBoundEventIds: boolean }
   readonly syncMode: 'local'|'remote'
   constructor(repository: ArgusRepository = new MemoryRepository(), dependencies?: ControllerDependencies) {
     this.repository = repository
@@ -43,7 +43,7 @@ export class DistributedAppController {
     this.provider = dependencies?.provider ?? new MockSyncProvider()
     this.authorization = dependencies?.authorization
     this.organizationId = dependencies?.organizationId ?? 'argus-demo-organization'
-    this.options = { genesisCatalog: dependencies?.genesisCatalog ?? true, strictPublish: dependencies?.strictPublish ?? false, authorBoundEventIds: dependencies?.authorBoundEventIds ?? false }
+    this.options = { authoritySigner: dependencies?.authoritySigner, genesisCatalog: dependencies?.genesisCatalog ?? true, strictPublish: dependencies?.strictPublish ?? false, authorBoundEventIds: dependencies?.authorBoundEventIds ?? false }
   }
   async initialize() {
     let authorization = this.authorization
@@ -58,6 +58,7 @@ export class DistributedAppController {
     if (!this.demo) await this.replica.sync().catch(() => undefined)
     return this.project()
   }
+  undoEvent(target: string, reason: string) { return this.run(r => r.undoEvent(target, reason)) }
   get authorizationService() { return this.authorization }
   setOnline(value: boolean) { if (this.replica) this.replica.online = value }
   private async run(operation: (replica: ArgusReplica) => Promise<unknown>) { await operation(this.ready()); return this.project() }

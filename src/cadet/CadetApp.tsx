@@ -1,3 +1,5 @@
+import { Tutorial } from '../features/tutorial/Tutorial'
+import { cadetHelp } from '../features/tutorial/guide'
 import { useEffect, useMemo, useState } from 'react'
 import { WhatsOnChainApi } from '../chain/woc'
 import type { ChainApi } from '../chain/types'
@@ -69,6 +71,7 @@ export function CadetApp({ device, api, storage = localStorage, notificationEnvi
         </section>
         </>
         )}
+        <Tutorial topics={[cadetHelp]} />
       </main>
       {settings && <SettingsSheet unitName={cadet.unit.unitName} name={cadet.displayName} environment={notificationEnvironment} close={() => setSettings(false)} leave={onLeave} />}
     </div>

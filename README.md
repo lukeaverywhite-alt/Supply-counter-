@@ -22,6 +22,12 @@ Tap **Join unit** once. If you see **Finishing joining**, ARGUS has saved your r
 
 This repository currently contains the first functional front-end prototype. It uses fictional demonstration records only; no uploaded roster names or unverified inventory quantities are included.
 
+## In-app tutorial and history
+
+Open **More → App tutorial** to search for a task or jump directly to its screen. The guide uses the current navigation, Command Center tools, shared action labels and your permissions. New phones can open joining help during setup, and cadets have a guide in My gear.
+
+On the original or recovered Master device, open **Activity → Undo this entry** on an eligible event, enter a reason and confirm. ARGUS links the undo to the original. When later work depends on the selected record, the app explains why it cannot reverse it. Choose **Settings → Light** for maroon, scarlet, gold and white.
+
 ## What it does now
 
 - **One shared, encrypted data pool on BSV testnet — no server, no database.** Every change is a signed event, encrypted with the unit key and written to BSV testnet; every device reads everyone's records back from the chain and computes identical state. See [the shared ledger design](docs/BSV_SHARED_LEDGER.md) and try it with [the two-phone demo](docs/demo-shared-count.md).
