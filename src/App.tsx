@@ -1,3 +1,5 @@
+import { Tutorial } from './features/tutorial/Tutorial';
+import { gettingStarted, guideTopic } from './features/tutorial/guide';
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
@@ -85,7 +87,7 @@ import {
 
 export type Tab =
   "home" | "count" | "inventory" | "cadets" | "calendar" | "activity" | "more";
-type Panel =
+export type Panel =
   | "cadet-issue"
   | "cadet-return"
   | "bundles"
@@ -618,6 +620,10 @@ function AuthenticatedApp({
         )}
         {tab === "activity" && (
           <ActivityView
+            undo={runtime?.device.authoritySigner && role === "MASTER" && !revoked ? async (id, reason) => {
+              setProjection(await controller.undoEvent(id, reason));
+              notify("Entry undone. The original and your reason are in Activity.");
+            } : undefined}
             projection={projection}
             memberName={memberName}
             runtime={runtime}
@@ -626,6 +632,9 @@ function AuthenticatedApp({
         )}
         {tab === "more" && (
           <CommandCenter
+            sections={sections}
+            navigate={showTab}
+            owner={Boolean(runtime?.device.authoritySigner && role === "MASTER" && !revoked)}
             projection={projection}
             hasRuntime={Boolean(runtime)}
             canOpenTickets={Boolean(
@@ -797,6 +806,7 @@ function Brand() {
 
 type CommandAction = [Exclude<Panel, null>, string, string, typeof Activity];
 function CommandCenter({
+  sections, navigate, owner,
   projection,
   hasRuntime,
   canOpenTickets,
@@ -805,6 +815,9 @@ function CommandCenter({
   settings,
   lock,
 }: {
+  sections: Array<{ id: Tab; label: string }>;
+  navigate: (tab: Tab) => void;
+  owner: boolean;
   projection: ArgusAppProjection;
   hasRuntime: boolean;
   canOpenTickets: boolean;
@@ -896,6 +909,13 @@ function CommandCenter({
       ShieldCheck,
     ],
   ];
+  const access = { can, owner, countOfficer: Boolean(projection.countOfficer && can("inventory.adjust")) };
+  const tutorials = [
+    gettingStarted,
+    ...sections.map(({ id, label }) => guideTopic(id, label, access, () => navigate(id))),
+    ...actions.map(([id, title]) => guideTopic(id, title, access, () => open(id))),
+    { title: "Settings", steps: ["Choose the appearance, text size and starting section for this device. Changes take effect as you select them."], visit: settings },
+  ];
   return (
     <div className="content">
       <section className="page-intro">
@@ -905,6 +925,7 @@ function CommandCenter({
           <p>Administration, readiness, and system controls in one place.</p>
         </div>
       </section>
+      <Tutorial topics={tutorials} />
       <div className="command-grid">
         {actions.map(([id, title, detail, Icon]) => (
           <button key={id} onClick={() => open(id)}>

@@ -44,3 +44,8 @@
   .activity-view .activity-entry time { grid-column: 2; text-align: left; }
   .activity-legend dl > div { grid-template-columns: 1fr; gap: 4px; }
 }
+
+.undo-form { display: grid; gap: .65rem; max-width: 32rem; margin-block: .8rem; }
+.undo-form label { display: grid; gap: .25rem; }
+.undo-form p { margin: 0; }
+.undo-state { color: var(--color-text-secondary); }

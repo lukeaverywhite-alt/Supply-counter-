@@ -246,3 +246,9 @@ the 1,534-byte setup transaction and 7 for the 6,038-byte one. The network accep
 * **Passphrases cannot be recovered.** Losing one means erasing the device and being re-admitted;
   unpublished changes on that device are lost. For the Master, the recovery file restores the Master
   role on a new device; without one (or a delegated Master), nobody could admit or remove people.
+
+### Owner history undo
+
+Activity can reverse a selected receipt, issue, return, physical count, shared tally, recount, count correction, submission, finalization, cancellation, cadet edit or task completion. The original or recovered Master device signs the intent with the unit authority and signs the event with its member key. Replicas verify both signatures. A delegated Master cannot sign an undo with their own key alone.
+
+On replay, the replica records the rows changed by the selected event and compares them with their state at the undo. It reverses the changes together only if those rows still match and the original took effect without a conflict. An independent tally can be withdrawn from an open count while keeping other contributors’ tallies for that size. Undoing cancellation uses the existing session restoration rules, including saved late tallies. Activity retains both signed entries and the reason. Security and wallet operations have their own workflows.

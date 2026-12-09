@@ -1,3 +1,4 @@
+import { workflowLabels } from '../tutorial/workflowLabels'
 import { useId, useState, type FormEvent } from 'react'
 import { AlertTriangle, ClipboardCheck, Minus, Plus, RotateCcw, ShieldCheck } from 'lucide-react'
 import type { ArgusAppProjection, DistributedAppController } from '../../distributed/appIntegration'
@@ -186,7 +187,7 @@ export function TallyCard({ sessionId, variant, canContribute, readOnlyReason, c
           </p>
         )}
         <button type="button" className="primary-button" disabled={!canContribute || busy || tally === 0} onClick={() => void contribute(tally)}>
-          {busy ? 'Adding…' : 'Add my count to shared total'}
+          {busy ? 'Adding…' : workflowLabels.addTally}
         </button>
         {tally === 0 && (
           <button type="button" className="secondary-button count-zero" disabled={!canContribute || busy} onClick={() => void contribute(0)}>

@@ -1,3 +1,4 @@
+import { workflowLabels } from '../tutorial/workflowLabels'
 import { useId, useState } from 'react'
 import { AlertTriangle, History } from 'lucide-react'
 import type { CountSessionProjection, InventoryProjection } from '../../distributed/types'
@@ -214,7 +215,7 @@ export function CountHistory({ sessions, inventory, memberName, restore }: {
                   {rows.length ? <dl>{rows.map(row => <div key={row.itemId}><dt>{row.label}</dt><dd>{row.total}</dd></div>)}</dl> : <p>No tallies are recorded on this device yet. Sync any phones used for counting.</p>}
                   {session.lateEventIds.length > 0 && <p>Restoring also includes saved contributions or corrections received after the count closed.</p>}
                 </details>}
-                {session.status === 'CANCELLED' && restore && session.cancellation && <button type="button" className="secondary-button" disabled={busy} onClick={() => void reopen(session)}>Restore count</button>}
+                {session.status === 'CANCELLED' && restore && session.cancellation && <button type="button" className="secondary-button" disabled={busy} onClick={() => void reopen(session)}>{workflowLabels.restoreCount}</button>}
               </span>
               <em className={`status-badge ${LIFECYCLE_TONE[lifecycle]}`}>{LIFECYCLE_LABEL[lifecycle]}</em>
             </li>

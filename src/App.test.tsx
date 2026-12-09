@@ -64,6 +64,19 @@ describe('application shell', { timeout: 60_000 }, () => {
     expect(await screen.findByRole('navigation', { name: 'Dashboard navigation' })).toBeInTheDocument()
   })
 
+  it('opens the role-aware tutorial from More, finds count recovery and visits the real Count screen', async () => {
+    render(<App controller={new DistributedAppController()} settingsStorage={new LocalSettingsStorage(memoryStorage())} />)
+    await goTo('More')
+    fireEvent.click(await screen.findByRole('button', { name: 'App tutorial' }))
+    const guide = screen.getByRole('dialog', { name: 'App tutorial' })
+    const search = within(guide).getByRole('searchbox', {name:'Find a task'})
+    fireEvent.change(search, {target:{value:'Restore count'}})
+    expect(guide).toHaveTextContent('Earlier counts')
+    fireEvent.click(within(guide).getByRole('button', {name:'Open Count'}))
+    expect(await screen.findByRole('heading', {name:'Shared Count', level:1})).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', {name:'App tutorial'})).toBeNull()
+  })
+
   it('opens the issue workflow straight from the dashboard quick action', async () => {
     render(<App controller={new DistributedAppController(new MemoryRepository())} settingsStorage={new LocalSettingsStorage(memoryStorage())} />)
     const actions = await screen.findByRole('region', { name: 'Quick actions' })

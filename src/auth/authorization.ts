@@ -72,7 +72,7 @@ export class AuthorizationService {
   private revocations = new Map<string, AuthorityRevocation>()
   /** Tickets redeemed twice by validly signed redemptions (a leaked code): neither redemption admits anyone, whichever arrived first. */
   private contested = new Set<string>()
-  constructor(private readonly rootIdentity: string, private readonly verifier: ArgusIdentityProvider) {}
+  constructor(readonly rootIdentity: string, private readonly verifier: ArgusIdentityProvider) {}
 
   private credentialActiveAt(credential: AuthorityCredential, at: string) {
     const revocation = this.revocations.get(credential.credentialId)

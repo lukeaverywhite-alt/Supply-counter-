@@ -91,7 +91,7 @@ describe('Activity / audit view (spec §36)', () => {
 
   it('describes every event type in plain words with an affected record, and never exposes key material', async () => {
     const { projection } = await history()
-    const ALL: Record<DistributedEventType, true> = { INVENTORY_ITEM_CREATED: true, INVENTORY_ITEM_UPDATED: true, INVENTORY_RECEIVED: true, CATALOG_ITEM_CREATED: true, CATALOG_ITEM_UPDATED: true, CATALOG_SIZES_ADDED: true, ITEM_ISSUED: true, ITEM_RETURNED: true, INVENTORY_COUNT_SUBMITTED: true, COUNT_SESSION_CREATED: true, COUNT_CONTRIBUTED: true, COUNT_CORRECTED: true, COUNT_RECOUNTED: true, COUNT_SESSION_SUBMITTED: true, COUNT_SESSION_REOPENED: true, COUNT_SESSION_RECONCILED: true, COUNT_SESSION_CANCELLED: true, COUNT_SESSION_RESTORED: true, AUTHORITY_GRANTED: true, ADMISSION_CONFIRMED: true, AUTHORITY_REVOKED: true, ROLE_CHANGED: true, CONFLICT_DETECTED: true, CONFLICT_RESOLVED: true, RECORD_CORRECTED: true, CADET_CREATED: true, CADET_UPDATED: true, BUNDLE_CREATED: true, BUNDLE_UPDATED: true, BUNDLE_DEACTIVATED: true, STILL_NEEDED_ADDED: true, STILL_NEEDED_UPDATED: true, STILL_NEEDED_CANCELLED: true, STILL_NEEDED_FULFILLED: true, CALENDAR_EVENT_CREATED: true, CALENDAR_EVENT_UPDATED: true, CALENDAR_TASK_ADDED: true, CALENDAR_TASK_UPDATED: true, CALENDAR_TASK_REMOVED: true, CALENDAR_ATTENDEES_ADDED: true, CALENDAR_ATTENDEES_REMOVED: true, CALENDAR_BUNDLES_ADDED: true, CALENDAR_BUNDLES_REMOVED: true, TASK_COMPLETED: true, PROPERTY_CORRECTED: true, ANNUAL_ROLLOVER_COMPLETED: true, CADETS_IMPORTED: true, UNIT_KEY_ROTATED: true, RECOVERY_KEY_REGISTERED: true, TICKET_ISSUED: true, TICKET_CANCELLED: true, TICKET_REDEEMED: true, CADET_CHANNEL_CREATED: true, CADET_CHANNEL_ROTATED: true, CADET_NOTICES_KEY_CREATED: true, CADET_TICKET_ISSUED: true, NOTICE_SENT: true }
+    const ALL: Record<DistributedEventType, true> = { HISTORY_EVENT_UNDONE: true, INVENTORY_ITEM_CREATED: true, INVENTORY_ITEM_UPDATED: true, INVENTORY_RECEIVED: true, CATALOG_ITEM_CREATED: true, CATALOG_ITEM_UPDATED: true, CATALOG_SIZES_ADDED: true, ITEM_ISSUED: true, ITEM_RETURNED: true, INVENTORY_COUNT_SUBMITTED: true, COUNT_SESSION_CREATED: true, COUNT_CONTRIBUTED: true, COUNT_CORRECTED: true, COUNT_RECOUNTED: true, COUNT_SESSION_SUBMITTED: true, COUNT_SESSION_REOPENED: true, COUNT_SESSION_RECONCILED: true, COUNT_SESSION_CANCELLED: true, COUNT_SESSION_RESTORED: true, AUTHORITY_GRANTED: true, ADMISSION_CONFIRMED: true, AUTHORITY_REVOKED: true, ROLE_CHANGED: true, CONFLICT_DETECTED: true, CONFLICT_RESOLVED: true, RECORD_CORRECTED: true, CADET_CREATED: true, CADET_UPDATED: true, BUNDLE_CREATED: true, BUNDLE_UPDATED: true, BUNDLE_DEACTIVATED: true, STILL_NEEDED_ADDED: true, STILL_NEEDED_UPDATED: true, STILL_NEEDED_CANCELLED: true, STILL_NEEDED_FULFILLED: true, CALENDAR_EVENT_CREATED: true, CALENDAR_EVENT_UPDATED: true, CALENDAR_TASK_ADDED: true, CALENDAR_TASK_UPDATED: true, CALENDAR_TASK_REMOVED: true, CALENDAR_ATTENDEES_ADDED: true, CALENDAR_ATTENDEES_REMOVED: true, CALENDAR_BUNDLES_ADDED: true, CALENDAR_BUNDLES_REMOVED: true, TASK_COMPLETED: true, PROPERTY_CORRECTED: true, ANNUAL_ROLLOVER_COMPLETED: true, CADETS_IMPORTED: true, UNIT_KEY_ROTATED: true, RECOVERY_KEY_REGISTERED: true, TICKET_ISSUED: true, TICKET_CANCELLED: true, TICKET_REDEEMED: true, CADET_CHANNEL_CREATED: true, CADET_CHANNEL_ROTATED: true, CADET_NOTICES_KEY_CREATED: true, CADET_TICKET_ISSUED: true, NOTICE_SENT: true }
     const base = projection.events[0]
     for (const eventType of Object.keys(ALL) as DistributedEventType[]) {
       const payload = eventType === 'UNIT_KEY_ROTATED' ? { epochId: 'e2', previousEpoch: 'e1', reason: 'REVOCATION', grants: [{ wrappedKey: 'SECRET-WRAPPED-KEY' }], grantorEcdhPublicKey: 'ECDH-KEY' }
@@ -160,4 +160,19 @@ describe('Activity access (spec §4 audit.read)', { timeout: 120_000 }, () => {
     fireEvent.click(screen.getByLabelText('Settings'))
     expect(within(screen.getByLabelText('Default section')).queryByRole('option', { name: 'Activity' })).not.toBeInTheDocument()
   })
+})
+
+it('shows an owner confirmation only when undo is available and requires a reason', async () => {
+  const { projection, receipts } = await history()
+  const calls: string[][] = []
+  const view = render(<ActivityView projection={projection} memberName={() => 'Officer'} />)
+  expect(screen.queryByRole('button', {name: 'Undo this entry'})).toBeNull()
+  view.rerender(<ActivityView projection={projection} memberName={() => 'Officer'} undo={async (id,reason) => { calls.push([id,reason]) }} />)
+  const entry = document.getElementById('activity-' + receipts[0].event.eventId)!
+  fireEvent.click(within(entry).getByRole('button', {name:'Undo this entry'}))
+  expect(within(entry).getByRole('button', {name:'Confirm undo'})).toBeDisabled()
+  fireEvent.change(within(entry).getByLabelText('Reason for undo'), {target:{value:'Duplicate box'}})
+  fireEvent.click(within(entry).getByRole('button', {name:'Confirm undo'}))
+  expect(calls).toEqual([[receipts[0].event.eventId,'Duplicate box']])
+  await within(entry).findByRole('button', {name:'Undo this entry'})
 })
